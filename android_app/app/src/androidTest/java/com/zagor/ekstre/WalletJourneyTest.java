@@ -297,7 +297,9 @@ public class WalletJourneyTest {
   Context context=InstrumentationRegistry.getInstrumentation().getTargetContext();
   PDFBoxResourceLoader.init(context);
   String[][] statements={
-   {"QNB","Hesap Kesim Tarihi: 05/10/2026","Onceki Donem Hesap Ozeti Borcu: 0.00","Donem Borcu: 64.00",
+   {"QNB","Hesap Kesim Tarihi: 05/10/2026","Onceki Donem Hesap Ozeti Borcu: 0.00",
+    "Asgari Odeme Tutari (TL)    Donem Borcu (TL)    Toplam Kart Borcu (TL)",
+    "12,00    64,00    90,00",
     "01/10/2026 KOMAGENE 10.00","02/10/2026 YEMEN KAHVESI 20.00","03/10/2026 SENTETIK ECZANESI 30.00","04/10/2026 KOMAGENE MARKET 4.00"},
    {"YAPI VE KREDI","Hesap Ozeti Tarihi: 05.11.2026","Onceki Hesap Ozeti Borcu (TL): 0,00","Hesap Ozeti Borcu (TL): 64,00",
     "Islem Tarihi Aciklama Harcama (TL) Worldpuan",
@@ -333,6 +335,7 @@ public class WalletJourneyTest {
      String rows="JSON.parse(Android.load()).transactions.slice(-4)";
      assertEquals("Stored categories",expectedCategories,js(a,rows+".map(row=>row.category)"));
      assertEquals("Stored cents","[1000,2000,3000,400]",js(a,rows+".map(row=>row.amount)"));
+     assertEquals("Only the official labelled debt persists","6400",js(a,"JSON.parse(Android.load()).statements.at(-1).debt"));
     }finally{context.getContentResolver().delete(uri,null,null);}
    }
    a.recreate();

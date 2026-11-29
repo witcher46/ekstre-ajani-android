@@ -31,7 +31,7 @@ const categoryRules=[
  ['Faiz / Ücret','FAIZ|KART UCRETI'],
  ['Fatura / İnternet','TTNET|TT NET|TURKCELL|VODAFONE|TELEKOM|FATURA'],
  ['Abonelik','NETFLIX|SPOTIFY|YOUTUBE|DISNEY'],
- ['Oyun / Dijital','STEAM|EPIC GAMES|GOOGLE PLAY'],
+ ['Oyun / Dijital','STEAM|EPIC GAMES'],
  ['Akaryakıt','OPET|SHELL|PETROL|AKARYAKIT'],
  ['Dışarıda yeme','CAFE|KAHVE|RESTORAN|YEMEK|BURGER|DONER'],
  ['Market / Gıda','MARKET|MIGROS|BIM|A101|CARREFOUR|CARREFOURSA|GIDA'],
@@ -45,28 +45,42 @@ const categoryRules=[
 const merchantAliasRules=[
  ['Dışarıda yeme',/(?:^| )(?:KOMAGENE|KAFE|KAFESI|KAHVESI|COFFEE)(?: |$)/],
  ['Sağlık',/(?:^| )ECZANESI(?: |$)/],
+ ['Market / Gıda',/(?:^| )(?:SEKERLEME|KURUYEMIS|SOK)(?: |$)/],
+ ['Eğitim',/(?:^| )KIRTASIYE(?: |$)/],
 ];
-const nonMerchantAliasContext=/(?:^| )(?:ODEME|TRANSFER|HAVALE|EFT|FAST|NAKIT AVANS|TAHSILAT|KOMISYON|UCRET|UCRETI|IBAN|REF|REFERANS|ISLEM NO|POS NO|KART NO|SIPARIS KODU|MAKINESI)(?: |$)/;
+const productRules=[
+ ['Abonelik',/(?:^| )GOOGLE(?: PLAY)?(?: GOOGLE)? ONE(?: |$)/],
+ ['Eğitim',/(?:^| )GOOGLE(?: PLAY)?(?: GOOGLE)? (?:DUOLINGO|UDEMY)(?: |$)/],
+];
+const googlePlay=/(?:^| )GOOGLE PLAY(?: |$)/;
+const nonMerchantAliasContext=/(?:^| )(?:ODEME|ODEMESI|TRANSFER|TRANSFERI|HAVALE|HAVALESI|EFT|FAST|NAKIT AVANS|TAHSILAT|KOMISYON|UCRET|UCRETI|IBAN|REF|REFERANS|ISLEM NO|POS NO|KART NO|SIPARIS KODU|MAKINESI|VERGI|CEZA)(?: |$)/;
 
 function matchedCategories(rules,name){
  return rules.filter(([,pattern])=>pattern.test(name)).map(([category])=>category);
 }
-function legacyCategoryMatches(desc){
- return matchedCategories(categoryRules,merchantKey(clean(desc)));
+function aliasMerchantKey(desc){
+ // Unknown PDF glyphs are token boundaries. Leave legacy cleanup and replay keys alone.
+ return merchantKey(String(desc??'').replace(/\(cid:\d+\)|[\p{Cc}\p{Cf}]/gu,' '));
 }
-function merchantAliasMatches(desc){
- // Treat unknown PDF glyphs as boundaries. Legacy cleanup and replay keys stay separate.
- const name=merchantKey(String(desc).replace(/\(cid:\d+\)|[\p{Cc}\p{Cf}]/gu,' '));
- return nonMerchantAliasContext.test(name)?[]:matchedCategories(merchantAliasRules,name);
+export function canRememberPdfMerchant(desc){
+ const name=aliasMerchantKey(desc);
+ return /\p{L}/u.test(name)&&!nonMerchantAliasContext.test(name)&&
+  !/^(?:GOOGLE(?: PLAY)?|POS(?: SATIS)?|SANAL POS|ISYERI|KARTLI ALISVERIS|ALISVERIS|SATIS|HARCAMA)$/.test(name);
 }
-export function pdfMerchantAliasCategory(desc){
- const aliases=merchantAliasMatches(desc);
- return aliases.length===1&&!legacyCategoryMatches(desc).length?aliases[0]:null;
+function classifyMerchant(desc){
+ const legacyName=merchantKey(clean(desc)),name=aliasMerchantKey(desc);
+ const blocked=nonMerchantAliasContext.test(name);
+ const products=blocked?[]:matchedCategories(productRules,name);
+ const legacy=matchedCategories(categoryRules,legacyName);
+ // An identified product supersedes the generic Google Play bucket, never another merchant signal.
+ if(!products.length&&googlePlay.test(legacyName)&&!legacy.includes('Oyun / Dijital'))legacy.push('Oyun / Dijital');
+ const aliases=blocked?[]:matchedCategories(merchantAliasRules,name);
+ const matches=new Set([...legacy,...products,...aliases]);
+ const category=matches.size===1?matches.values().next().value:'Diğer';
+ return {category,alias:category!=='Diğer'&&!legacy.includes(category)?category:null};
 }
-export function categorize(desc){
- const matches=new Set([...legacyCategoryMatches(desc),...merchantAliasMatches(desc)]);
- return matches.size===1?matches.values().next().value:'Diğer';
-}
+export function pdfMerchantAliasCategory(desc){return classifyMerchant(desc).alias;}
+export function categorize(desc){return classifyMerchant(desc).category;}
 function displayDescription(s){
  return s.replace(/\u00a0/g,' ')
   .replace(/\bPE(?:\(cid:\d+\)){1,3}N\b/gi,'PEŞİN')
@@ -157,8 +171,20 @@ function annotatedTry(field,pattern,isQ,requireTry=false){
 }
 
 function headerAmount(t,labels,pattern,isQ,requireTry){
- const label=t.match(new RegExp(String.raw`(?:^|\n)[ \t]*(?:${labels})\b([^\r\n]*)`,'i'));
- if(!label)return {value:null,present:false};
+ const matches=t.matchAll(new RegExp(String.raw`(?:^|\n)[ \t]*(?:${labels})\b([^\r\n]*)`,'gi'));
+ const first=matches.next().value;
+ if(!first)return {value:null,present:false};
+ const value=readHeaderValue(t,first,pattern,isQ,requireTry);
+ let ambiguous=false;
+ if(isQ){
+  for(const label of matches){
+   if(readHeaderValue(t,label,pattern,isQ,requireTry)!==value)ambiguous=true;
+  }
+ }
+ return {value:ambiguous?null:value,present:true};
+}
+
+function readHeaderValue(t,label,pattern,isQ,requireTry){
  let field=label[1].trim().replace(/^:\s*/,'');
  if(!field||new RegExp(String.raw`^${unit}\s*:?$`,'iu').test(field)){
   const continuation=t.slice(label.index+label[0].length).match(/^\r?\n([^\r\n]+)/)?.[1]?.trim();
@@ -169,7 +195,59 @@ function headerAmount(t,labels,pattern,isQ,requireTry){
  const valueField=field.slice(annotated?.index??0).trimStart();
  const token=valueField.match(new RegExp(String.raw`^(${pattern})(?![\d.,])`));
  if(!annotated&&token&&decimalPattern.test(valueField.slice(token[0].length)))throw currencyError();
- return {value:token?money(token[1]):null,present:true};
+ return token?money(token[1]):null;
+}
+
+const qnbSummaryNumber=String.raw`(?:${enMoney}|${trMoney})`;
+const qnbOfficialLabel=new RegExp('^(?:'+debtLabels+')$','i');
+const qnbPreviousLabel=new RegExp('^(?:'+previousLabels+'|'+qnbCarryover+')$','i');
+const qnbSummaryLabel=String.raw`${previousLabels}|${qnbCarryover}|${debtLabels}|Asgari\s+O?deme(?:\s+Tutari(?:niz)?)?|Toplam\s+Kart\s+Borcu(?:nuz)?|Kalan\s+(?:Ekstre|D[o]?nem)\s+Borcu(?:nuz)?`;
+
+function qnbSummaryTables(lines,requireTry){
+ const labelPattern=new RegExp(String.raw`(${qnbSummaryLabel})\b(?:\s*(${unit}))?\s*:?`,'giu');
+ const valuePattern=new RegExp(String.raw`(?<![\d.,])(?:(${unit})\s*)?(${qnbSummaryNumber})(?![\d.,])(?:\s*(${unit}))?`,'giu');
+ const separators=/^[\s|]*$/;
+ function columns(line,pattern,requireGap=false){
+  const cells=[...line.matchAll(pattern)];
+  let end=0;
+  for(const cell of cells){
+   if((requireGap&&end===cell.index&&end>0)||!separators.test(line.slice(end,cell.index)))return [];
+   end=cell.index+cell[0].length;
+  }
+  return separators.test(line.slice(end))?cells:[];
+ }
+ const plain=[...lines],amounts={statement:[],previous:[]};
+ for(let i=0;i+1<lines.length;i++){
+  if(matchMovementStart(lines[i].trim().replace(/\s+/g,' ')))break;
+  const labels=columns(lines[i],labelPattern);
+  if(labels.length<2)continue;
+  const kinds=labels.map(([,label])=>qnbOfficialLabel.test(label)?'statement':qnbPreviousLabel.test(label)?'previous':null);
+  if(!kinds.includes('statement'))continue;
+  const values=columns(lines[i+1],valuePattern,true);
+  const matched=labels.length===values.length;
+  if(labels.some(cell=>cell[2]&&foreignPattern.test(cell[2]))||
+    values.some(cell=>[cell[1],cell[3]].some(unit=>unit&&foreignPattern.test(unit))))throw currencyError();
+  for(const [index,kind] of kinds.entries()){
+   if(!kind)continue;
+   const [,before='',amount,after='']=matched?values[index]:[];
+   const currencies=[labels[index][2],before,after].filter(Boolean);
+   amounts[kind].push(matched&&(!requireTry||currencies.length)?money(amount):null);
+  }
+  // A summary cell cannot also be interpreted as an inline header or movement.
+  plain[i]='';
+  if(matched)plain[++i]='';
+ }
+ function result(values){
+  if(!values.length)return null;
+  return {present:true,value:values.every(value=>value===values[0])?values[0]:null};
+ }
+ return {text:plain.join('\n'),statement:result(amounts.statement),previous:result(amounts.previous)};
+}
+
+function mergedQnbHeader(table,inline){
+ if(!table)return inline;
+ if(!inline.present)return table;
+ return {present:true,value:table.value===inline.value?table.value:null};
 }
 
 export function parseStatement(text){return parseStatementRows(text);}
@@ -273,8 +351,11 @@ function parseStatementRows(text,privateIdentities){
  if(!rows.length)throw Error('İşlem satırları okunamadı. Metin içeren banka PDF’i seç.');
  if(foreignMovement&&implicitMovement)throw currencyError();
  const requireTry=foreignContext||foreignMovement;
- const previous=headerAmount(t,isQ?previousLabels+'|'+qnbCarryover:previousLabels,pattern,isQ,requireTry);
- const statement=headerAmount(t,debtLabels,pattern,isQ,requireTry);
+ const table=isQ?qnbSummaryTables(lines,requireTry):null;
+ const summaryText=table?.text??t;
+ const headerPattern=isQ?qnbSummaryNumber:pattern;
+ const previous=mergedQnbHeader(table?.previous,headerAmount(summaryText,isQ?previousLabels+'|'+qnbCarryover:previousLabels,headerPattern,isQ,requireTry));
+ const statement=mergedQnbHeader(table?.statement,headerAmount(summaryText,debtLabels,headerPattern,isQ,requireTry));
  const due=findDate(t,dueLabel),totals={expenses:0,payments:0,refunds:0},missing=[],reasons=[];
  for(const r of rows){
   const field=r.kind==='expense'?'expenses':r.kind==='cardPayment'?'payments':'refunds';

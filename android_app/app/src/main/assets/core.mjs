@@ -188,10 +188,11 @@ function branchMerchantName(key){
 export function suggestCategory(s,merchant){
  return categorySuggestion(s,merchant)?.category??null;
 }
-function mergeBranchRule(current,category,source){
- if(current===undefined)return {category,source};
+function mergeBranchRule(current,category,source,autoApplyPdf=false){
+ if(current===undefined)return {category,source,autoApplyPdf};
  if(current===null||current.category!==category)return null;
  if(current.source!==source)current.source='parent-and-sibling';
+ current.autoApplyPdf&&=autoApplyPdf;
  return current;
 }
 export function categorySuggestion(s,merchant){
@@ -206,36 +207,37 @@ export function categorySuggestion(s,merchant){
   return match;
  });
 }
-function matchCategory(merchant,exactRule,branchMatch,includeConflicts=false){
+function matchCategory(merchant,exactRule,branchMatch,{includeConflicts=false,includeAutomation=false}={}){
  const key=merchantKey(merchant),exact=exactRule(key);
- if(exact)return {category:exact.category,match:'merchant',source:'exact'};
+ if(exact)return {category:exact.category,match:'merchant',source:'exact',...(includeAutomation&&{autoApplyPdf:exact.autoApplyPdf===true})};
  const name=branchMerchantName(key);
  if(!name)return null;
  const branch=branchMatch(name);
  if(branch===null&&includeConflicts)return {source:'conflict'};
- return branch?.category==null?null:{category:branch.category,match:'branch',source:branch.source};
+ return branch?.category==null?null:{category:branch.category,match:'branch',source:branch.source,...(includeAutomation&&{autoApplyPdf:branch.autoApplyPdf})};
 }
-export function indexCategorySuggestions(s,{includeConflicts=false}={}){
+export function indexCategorySuggestions(s,options){
  const rules=new Map(),branches=new Map();
- const record=(name,category,source)=>{
+ const record=(name,rule,source)=>{
   const previous=branches.get(name);
-  const next=mergeBranchRule(previous,category,source);
+  const next=mergeBranchRule(previous,rule.category,source,rule.autoApplyPdf===true);
   if(next!==previous)branches.set(name,next);
  };
  for(const rule of s.merchantCategoryRules??[]){
   const key=merchantKey(rule.merchant),name=branchMerchantName(key);
   if(!rules.has(key))rules.set(key,rule);
-  record(key,rule.category,'parent');
-  if(name)record(name,rule.category,'sibling');
+  record(key,rule,'parent');
+  if(name)record(name,rule,'sibling');
  }
- return merchant=>matchCategory(merchant,key=>rules.get(key),name=>branches.get(name),includeConflicts);
+ return merchant=>matchCategory(merchant,key=>rules.get(key),name=>branches.get(name),options);
 }
-export function saveMerchantRule(s,merchant,category,ruleId){
+export function saveMerchantRule(s,merchant,category,ruleId,{autoApplyPdf}={}){
  const next=structuredClone(s);
  next.merchantCategoryRules??=[];
  const rule={id:ruleId||id(),merchant:String(merchant).trim(),category};
  const index=next.merchantCategoryRules.findIndex(r=>r.id===ruleId);
  if(ruleId&&index<0)throw Error('Düzenlenecek kural bulunamadı.');
+ if((autoApplyPdf??next.merchantCategoryRules[index]?.autoApplyPdf)===true)rule.autoApplyPdf=true;
  if(index>=0)next.merchantCategoryRules[index]=rule;
  else next.merchantCategoryRules.push(rule);
  return validate(next);
