@@ -218,7 +218,7 @@ function cardView(ctx,account) {
       statementDateWarning(latest,rows) +
       '<dl class="card-details wallet-detail-values">' +
       statementDebtValues + detail(ctx,'Hesap kesim tarihi',latest.cut) + detail(ctx,'Son ödeme tarihi',latest.due) + '</dl>';
-    if(!knownStatement)html += '<p class="warning">Son ekstrede dönem borcu okunamadı. Kalan dönem borcu hesaplanamaz; sıfır kabul edilmez.</p>';
+    if(!knownStatement)html += '<p class="warning">Son ekstrede dönem borcu okunamadı. Kalan dönem borcu hesaplanamaz; sıfır kabul edilmez. Orijinal PDF’yi aynı karta yeniden aktarmayı deneyebilirsin.</p>';
     html += '<p class="notice">Kalan dönem borcundan yalnızca kaydedilmiş ödemeler düşülür. İadeler burada otomatik ödeme sayılmaz; banka onayı olmadan asgari ödeme veya kalan yükümlülük kesinleştirilmez.</p>';
     html += '<button class="card-statement-link" data-statement-view="' + esc(latest.id) + '">Son ekstre ayrıntısını aç</button>';
   }else{
@@ -333,8 +333,8 @@ function monthlyChart(ctx,months,selectedMonth,{category}={}) {
   </section>`;
 }
 
-function reportTransactionList(ctx,rows,id) {
-  return ctx.transactionList(newest(rows))+(rows.length>ctx.listLimit ? `<button type="button" data-action="more" aria-controls="${id}">Daha fazla göster</button>` : '');
+function reportTransactionList(ctx,rows,id,reviewPdfFallback=false) {
+  return ctx.transactionList(newest(rows),{suggestCategories:reviewPdfFallback,reviewPdfFallback})+(rows.length>ctx.listLimit ? `<button type="button" data-action="more" aria-controls="${id}">Daha fazla göster</button>` : '');
 }
 
 function reportSpendingValues(ctx,{spent,refunds,net}) {
@@ -395,7 +395,8 @@ export function reportCategoryView(ctx,category) {
     <section class="panel" aria-labelledby="report-category-transactions-title">
       <h2 id="report-category-transactions-title">Kategori işlemleri</h2>
       <p class="notice">${esc(reportMonthLabel(period))}</p>
-      <div id="report-category-transactions">${rows.length?reportTransactionList(ctx,rows,'report-category-transactions'):noRows('Bu kapsamda kategori işlemi yok.')}</div>
+      ${category==='Diğer'&&rows.length?'<p class="notice">PDF harcamalarının kategorilerini tek tek inceleyebilir ve satıcıyı yeni aktarımlar için hatırlayabilirsin.</p>':''}
+      <div id="report-category-transactions">${rows.length?reportTransactionList(ctx,rows,'report-category-transactions',category==='Diğer'):noRows('Bu kapsamda kategori işlemi yok.')}</div>
     </section>
   </div>`);
 }

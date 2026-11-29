@@ -190,3 +190,33 @@ test('Yapı Kredi keeps the installment before a labeled amount block',()=>{
  const row=p.rows[0];
  assert.deepEqual([row.desc,row.sourceDesc,row.installment,row.amount],['SENTETİK MAĞAZA','SENTETİK MAĞAZA 01/03','01/03',10000]);
 });
+
+test('QNB debt reads an explicitly labelled TRY column in PDFBox reading order', () => {
+  const lines=[
+    'QNB SENTETIK', 'Hesap Kesim Tarihi: 05/11/2026',
+    'Önceki Dönem Bakiyeniz: 100.00',
+    'Asgari Ödeme Tutarı (TL)   Dönem Borcu (TL)   Toplam Kart Borcu (TL)',
+    '200,00   1.234,50   2.678,90',
+    '03/11/2026 SENTETIK MAGAZA 1134.50',
+  ];
+  const parsed=parseStatement(lines.join('\n'));
+  assert.equal(parsed.debt,123450);
+  assert.equal(parsed.reconciliation.status,'verified');
+});
+
+test('QNB reads only the explicitly mapped official debt, preserving unknown or rejecting ambiguous currency',()=>{
+  const text=(labels,values,extra='')=>[
+    'QNB','Hesap Kesim Tarihi: 05/11/2026','Önceki Dönem Bakiyeniz: 100.00',labels,values,extra,
+    '03/11/2026 SENTETIK MAGAZA 20.00',
+  ].join('\n');
+  const first='Dönem Borcu (TL) Asgari Ödeme Tutarı (TL) Toplam Kart Borcu (TL)';
+  assert.equal(parseStatement(text(first,'120,00 20,00 500,00')).debt,12000);
+  assert.equal(parseStatement(text(first,'120,00 20,00')).debt,null);
+  assert.equal(parseStatement(text(first,'120,00 20,00 500,00','Dönem Borcu: 121.00')).debt,null);
+  assert.equal(parseStatement(text('Dönem Borcu: 120.00','Dönem Borcu: 121.00')).debt,null);
+  assert.equal(parseStatement(text('Dönem Borcu: 120.00','Dönem Borcu: 120.00')).debt,12000);
+  assert.equal(parseStatement(text('Kalan Dönem Borcu (TL) Asgari Ödeme Tutarı (TL)','70,00 20,00')).debt,null);
+  assert.equal(parseStatement(text('Dönem','Borcu (TL): 0,00')).debt,0);
+  assert.throws(()=>parseStatement(text(first,'120,00 20,00 USD 500,00')),/para birimi/i);
+  assert.equal(parseStatement(text(first,'121,00 20,00 500,00')).reconciliation.status,'mismatch');
+});

@@ -253,3 +253,38 @@ test('conservative PDF merchant aliases fold Turkish characters without guessing
     ['BAHARAT KAHVESI MAKINESI', 'Diğer'],
   ]) assert.equal(categorize(name),category,name);
 });
+
+test('classifies clear PDF retail and product descriptors, with conservative boundaries', () => {
+  assert.deepEqual([
+    'ORNEK ŞEKERLEME', 'POS/KURUYEMİŞ', 'ŞOK 1234', 'ŞOK SOK', 'GOOGLE*Google One',
+    'GOOGLE PLAY DUOLINGO LEARN', 'GOOGLE*UDEMY ONLINE C', 'ÖRNEK KIRTASİYE',
+    'GOOGLE', 'GOOGLE ONE ŞOK', 'ŞOKOLA', 'KOMAGENE KURUYEMİŞ',
+    'GOOGLE UDEMY İŞLEM ÜCRETİ', 'PARA TRANSFERİ ŞOK', 'KURUYEMIS FATURA',
+    'SENTETİK VERGİ', 'SENTETİK CEZA', 'ORNEK TICARET',
+  ].map(categorize),[
+    'Market / Gıda', 'Market / Gıda', 'Market / Gıda', 'Market / Gıda', 'Abonelik',
+    'Eğitim', 'Eğitim', 'Eğitim',
+    'Diğer', 'Diğer', 'Diğer', 'Diğer',
+    'Diğer', 'Diğer', 'Diğer',
+    'Diğer', 'Diğer', 'Diğer',
+  ]);
+});
+
+test('only explicitly automatic and agreeing merchant rules can apply across branches',()=>{
+  let state=C.saveMerchantRule(C.empty(),'ZURMAVIL 1234 ANKARA','Giyim',undefined,{autoApplyPdf:true});
+  const lookup=()=>C.indexCategorySuggestions(state,{includeConflicts:true,includeAutomation:true});
+  assert.equal(lookup()('Zürmavil 1234 Ankara').autoApplyPdf,true);
+  assert.equal(lookup()('ZURMAVIL 5678 IZMIR').autoApplyPdf,true);
+  assert.equal(lookup()('ZURMAVIL 5678 BILINMEYEN'),null);
+  state=C.saveMerchantRule(state,'ZURMAVIL 2222 VAN','Giyim');
+  assert.equal(lookup()('ZURMAVIL 5678 IZMIR').autoApplyPdf,false);
+  assert.equal(lookup()('ZURMAVIL 1234 ANKARA').autoApplyPdf,true);
+  state=C.saveMerchantRule(state,'ZURMAVIL 2222 VAN','Eğitim',state.merchantCategoryRules[1].id);
+  assert.deepEqual(lookup()('ZURMAVIL 5678 IZMIR'),{source:'conflict'});
+  assert.equal(lookup()('ZURMAVIL 1234 ANKARA').category,'Giyim');
+  const rule=state.merchantCategoryRules[0];
+  state=C.saveMerchantRule(state,rule.merchant,rule.category,rule.id,{autoApplyPdf:false});
+  assert.equal(lookup()('ZURMAVIL 1234 ANKARA').autoApplyPdf,false);
+  state=C.removeExpenseCategory(state,'Giyim',{removeRules:true});
+  assert.equal(state.merchantCategoryRules.some(rule=>rule.category==='Giyim'),false);
+});

@@ -2,7 +2,7 @@ import {sha256} from './sha256.mjs';
 import * as C from './core.mjs';
 import * as W from './wallet.mjs';
 import * as V from './views.mjs';
-import {parseStatementWithIdentity,pdfMerchantAliasCategory} from './parser.mjs';
+import {parseStatementWithIdentity,pdfMerchantAliasCategory,canRememberPdfMerchant} from './parser.mjs';
 import {loadPdfIdentityKey} from './pdf-identity.mjs';
 import {parseStatementCsv} from './csv.mjs';
 import {createDialog} from './ui/dialog.mjs';
@@ -334,6 +334,14 @@ function go(next,id=null,category=null,{recordHistory=true}={}){
  render({tabEntry,walletEntry});window.scrollTo(0,0);focusMain();
 }
 const empty=(message,title='Buradan başlayalım')=>`<div class="empty"><b>${title}</b><p>${message}</p></div>`;
+function reviewablePdfExpense(row){
+ return row?.kind==='expense'&&C.sourceOf(row)==='pdf'&&row.category==='Diğer'&&
+  !row.reviewed&&row.categoryConfirmed!==true&&!row.linkedTo&&row.matchStatus!=='pending'&&!C.allocationsFor(state,row);
+}
+function activePdfAlias(category){
+ if(category==='Abonelik'&&!state.categories.includes(category))return state.categories.includes('Oyun / Dijital')?'Oyun / Dijital':null;
+ return state.categories.includes(category)?category:null;
+}
 function expenseCategorySuggestion(row,lookup){
  if(!row||row.linkedTo||C.allocationsFor(state,row)||!['expense','refund'].includes(row.kind))return null;
  const pdfFallback=C.sourceOf(row)==='pdf'&&row.category==='Diğer';
@@ -341,9 +349,9 @@ function expenseCategorySuggestion(row,lookup){
  const sourceName=row.merchantName??row.sourceDesc;
  const suggestion=(lookup??C.indexCategorySuggestions(state,{includeConflicts:true}))(sourceName??row.desc);
  if(suggestion)return suggestion.category&&suggestion.category!==row.category?suggestion:null;
- if(!pdfFallback||!sourceName||row.kind!=='expense'||row.matchStatus==='pending')return null;
- const category=pdfMerchantAliasCategory(sourceName);
- return category&&state.categories.includes(category)?{category,source:'pdf-alias'}:null;
+ if(!sourceName||!reviewablePdfExpense(row))return null;
+ const category=activePdfAlias(pdfMerchantAliasCategory(sourceName));
+ return category?{category,source:'pdf-alias'}:null;
 }
 const categorySuggestionReasons={
  'pdf-alias':'Banka açıklamasına göre önerildi. Yalnızca seçtiğin hareketin kategorisi değişir.',
@@ -352,9 +360,14 @@ const categorySuggestionReasons={
  sibling:'Başka bir numaralı şube için kaydettiğin kategori kuralı bu kategoriyi öneriyor.',
  'parent-and-sibling':'Satıcının genel kategori kuralı ile başka bir numaralı şube için kaydettiğin kural aynı kategoriyi öneriyor.',
 };
-function categorySuggestionRow(row,edit,index,lookup){
+function categorySuggestionRow(row,edit,index,lookup,reviewPdfFallback){
  const suggestion=expenseCategorySuggestion(row,lookup);
- if(!suggestion)return edit;
+ if(!suggestion){
+  if(!reviewPdfFallback||!reviewablePdfExpense(row))return edit;
+  return `<div class="transaction-with-suggestion">${edit}<div class="transaction-category-suggestion"><div class="actions">
+   <button type="button" data-action="chooseTransactionCategory" data-transaction-id="${esc(row.id)}" aria-label="Kategori seç: ${esc(row.desc)}">Kategori seç</button>
+  </div></div></div>`;
+ }
  const reason=categorySuggestionReasons[suggestion.source];
  const descriptionId=`transaction-category-advice-${index}`;
  return `<div class="transaction-with-suggestion">${edit}
@@ -414,12 +427,12 @@ function installedVersionLabel(){
  }catch{}
  return 'Android sürüm bilgisi kullanılamıyor';
 }
-function transactionList(rows,{suggestCategories=false,limit=listLimit,statementSource=false}={}){
+function transactionList(rows,{suggestCategories=false,reviewPdfFallback=false,limit=listLimit,statementSource=false}={}){
  const lookup=suggestCategories&&!loadFailed&&rows.length&&C.indexCategorySuggestions(state,{includeConflicts:true});
  return rows.length?rows.slice(0,limit).map((t,index)=>{
   const categoryText=t.allocationView?t.category:C.allocationsFor(state,t)?'Bölünmüş gider':t.category;
   const edit=`<button class="row transaction" type="button" data-edit="${esc(t.id)}"><span class="left"><strong>${esc(t.desc)}</strong><small>${esc(t.date)} · ${esc(accountName(t.account))}<br>${esc(categoryText)} · ${esc(kinds[t.kind])}${t.installment?' · '+esc(t.installment):''}${t.matchStatus==='pending'?(t.kind==='payment'?'<br>Banka hareketi kaydedildi; ikinci kart etkisi incelemede':'<br>Olası eşleşme · henüz toplama eklenmedi'):t.linkedTo?'<br>Aynı işleme bağlı · ikinci kez sayılmıyor':''}</small></span><span class="amount">${fmt(t.amount)}${t.reviewed?'<small>İncelendi</small>':''}</span></button>`;
-  const content=lookup&&(!statementSource||t.category==='Diğer')?categorySuggestionRow(t,edit,index,lookup):edit;
+  const content=lookup&&(!statementSource||t.category==='Diğer')?categorySuggestionRow(t,edit,index,lookup,reviewPdfFallback):edit;
   return statementSource?`<article class="saved-statement-row">${content}${V.statementSource(t.sourceDesc)}</article>`:content;
  }).join(''):empty('Henüz işlem yok. Hesap ekleyebilir veya bir ekstre aktarabilirsin.');
 }
@@ -468,15 +481,20 @@ function transactionsView(rows,filteredExpenses,periodControl,modeControl){
 function importCategoryOption(merchant,current,index,selectedCategory,category){
  return category&&category!==current?`<label class="import-category-choice"><input type="checkbox" data-category-suggestion="${index}" value="${esc(category)}" ${category===selectedCategory?'checked':''}> <span>${esc(merchant)} · Öneriyi seç: ${esc(category)}</span></label>`:'';
 }
+const pdfCategoryLookup=()=>C.indexCategorySuggestions(state,{includeConflicts:true,includeAutomation:true});
 function pdfImportCategory(row,lookup,selected){
  if(row.kind==='cardPayment')return {category:row.category};
  const rule=lookup(row.desc);
- const defaultCategory=C.activeExpenseCategory(state,row.category);
- const explicit=Boolean(selected&&rule?.category===selected);
- // An applicable or conflicting local rule takes precedence over a new automatic alias.
- const deferToRule=rule&&rule.category!==defaultCategory&&pdfMerchantAliasCategory(row.desc)===defaultCategory;
- const category=explicit?selected:deferToRule?C.activeExpenseCategory(state,'Diğer'):defaultCategory;
- return {category,defaultCategory,ruleCategory:rule?.category,explicit};
+ const fallback=C.activeExpenseCategory(state,'Diğer');
+ const alias=pdfMerchantAliasCategory(row.desc);
+ const defaultCategory=C.activeExpenseCategory(state,activePdfAlias(alias)??row.category);
+ const allowed=state.categories.includes(rule?.category);
+ const automatic=allowed&&rule.autoApplyPdf&&row.kind==='expense'&&canRememberPdfMerchant(row.desc);
+ const explicit=allowed&&Boolean(selected&&rule.category===selected);
+ // Older rules remain opt-in. Conflicting rules leave the row unresolved.
+ const deferToRule=rule?.source==='conflict'||(rule&&rule.category!==defaultCategory&&alias===row.category);
+ const category=automatic||explicit?rule.category:deferToRule?fallback:defaultCategory;
+ return {category,defaultCategory,ruleCategory:allowed&&!automatic?rule.category:undefined,automatic,explicit};
 }
 function clearMotionEntry({target,animationName}){
  if(animationName==='tab-content-in'||animationName==='tab-indicator-in')target.classList.remove('tab-entry');
@@ -533,7 +551,7 @@ function render({tabEntry=false,walletEntry=false}={}){
  }else if(page==='reportCategory'){html=V.reportCategoryView(ctx,detailId);
  }else if(page==='import'){
   if(pending){
-   const lookup=C.indexCategorySuggestions(state,{includeConflicts:true});
+   const lookup=pdfCategoryLookup();
    ctx.pdfCategory=(row,index)=>pdfImportCategory(row,lookup,importDraft.suggestions.get(index));
   }
   html=V.importView(ctx,pending,importFailure);
@@ -624,9 +642,9 @@ function categorySettings({disclosure=false}={}){
 function merchantRulesPanel(panel,heading){
  const rules=state.merchantCategoryRules||[];
  return `<section class="${panel}" aria-labelledby="settings-rules"><${heading} id="settings-rules">Satıcı kategori kuralları</${heading}>
-  <p>Satıcı eşleştiğinde gider kategorisi önerilir. Öneriyi kaydetmeden önce inceleyebilirsin.</p>
+  <p>Otomatik kurallar eşleşen yeni PDF harcamalarında kullanılır. Diğer kuralları aktarımda seçebilirsin.</p>
   <button type="button" data-action="merchantRule" aria-haspopup="dialog" aria-controls="modal">+ Satıcı kuralı</button>
-  ${rules.map(rule=>`<div class="settings-record"><div><strong>${esc(rule.merchant)}</strong><small>Öneri · ${esc(rule.category)}</small></div>
+  ${rules.map(rule=>`<div class="settings-record"><div><strong>${esc(rule.merchant)}</strong><small>${rule.autoApplyPdf===true?'PDF’de otomatik':'Öneri'} · ${esc(rule.category)}</small></div>
     <button type="button" data-merchant-rule="${esc(rule.id)}" aria-haspopup="dialog" aria-controls="modal">Kuralı düzenle</button></div>`).join('')||'<p class="empty-note">Henüz kaydedilmiş satıcı kuralı yok.</p>'}
  </section>`;
 }
@@ -699,8 +717,9 @@ function merchantRuleForm(rule){
  settingsDialog(rule?'Satıcı kuralını düzenle':'Satıcı kuralı ekle',
   field('merchant','Satıcı adı',rule?.merchant??'','text','required maxlength="500"')+
   select('category','Önerilecek kategori',cats(rule?.category))+
+  `<label class="transaction-reviewed"><input name="auto-apply-pdf" type="checkbox" ${rule?.autoApplyPdf===true?'checked':''}><span>Yeni PDF harcamalarında otomatik uygula</span></label>`+
   (rule?`<button type="button" class="danger" data-remove-rule="${esc(rule.id)}">Kuralı sil</button>`:''),
-  f=>commit(C.saveMerchantRule(state,f.get('merchant'),f.get('category'),rule?.id)));
+  f=>commit(C.saveMerchantRule(state,f.get('merchant'),f.get('category'),rule?.id,{autoApplyPdf:f.get('auto-apply-pdf')==='on'})));
 }
 function confirmMerchantRuleRemoval(id){
  const rule=state.merchantCategoryRules.find(row=>row.id===id);
@@ -775,8 +794,9 @@ function transactionForm(existing,preset='expense'){
   if(count&&allocations)throw Error('Gideri bölmek için taksit sayısını temizle.');
   let next=existing?C.updateTransaction(state,t,{allocations}):count?C.addInstallmentPlan(state,t,Number(count)):C.addTransaction(state,t,{allocations});
   if(!allocations&&['expense','refund'].includes(kind)&&f.get('remember-category')==='on'){
-   const name=merchant(t.desc),rule=C.merchantRule(next,name);
-   next=C.saveMerchantRule(next,name,t.category,rule?.id);
+   const pdfName=t.kind==='expense'&&C.sourceOf(t)==='pdf'?(t.merchantName??t.sourceDesc):null;
+   const name=pdfName&&canRememberPdfMerchant(pdfName)?pdfName:merchant(t.desc),rule=C.merchantRule(next,name);
+   next=C.saveMerchantRule(next,name,t.category,rule?.id,{autoApplyPdf:name===pdfName?true:undefined});
   }
   commit(next);
  },undefined,{manualEntry:!isEdit,savedMessage});
@@ -1182,12 +1202,21 @@ const actions={
  },
  chooseTransactionCategory:()=>{
   const row=state.transactions.find(t=>t.id===actionTrigger.dataset.transactionId);
-  if(!expenseCategorySuggestion(row))return;
+  const canReview=reviewablePdfExpense(row);
+  if(!canReview&&!expenseCategorySuggestion(row))return;
+  const name=canReview?(row.merchantName??row.sourceDesc):null;
+  const remember=name&&canRememberPdfMerchant(name)?
+   '<label class="transaction-reviewed"><input name="remember-pdf-merchant" type="checkbox"><span>Bu satıcıyı hatırla</span></label>'+
+   '<p class="notice">Bu kategori, eşleşen yeni PDF harcamalarına otomatik uygulanır.</p>':'';
   const choices=(row.category?'':options([['','Kategorisiz']],''))+categoryOptions(row.kind,row.category);
-  modal('Kategori seç',`<p>${esc(row.desc)}</p>`+select('category','Kategori',choices),form=>{
+  modal('Kategori seç',`<p>${esc(row.desc)}</p>`+select('category','Kategori',choices)+remember,form=>{
    const category=form.get('category');
    if(!category&&category===row.category)return;
-   const next=C.setTransactionCategory(state,row.id,category,{confirm:true});
+   let next=C.setTransactionCategory(state,row.id,category,{confirm:true});
+   if(remember&&form.get('remember-pdf-merchant')==='on'){
+    const rule=C.merchantRule(next,name);
+    next=C.saveMerchantRule(next,name,category,rule?.id,{autoApplyPdf:true});
+   }
    if(next===state)return;
    commit(next);
    notice('Kategori güncellendi.');
@@ -1309,10 +1338,10 @@ const actions={
   if(!pending)return;
   if(pending.reconciliation?.status==='mismatch')throw Error('Ekstre toplamları çelişiyor; kayıt yapılamaz.');
   if(pending.reconciliation?.status!=='verified'&&!$('acknowledge-import')?.checked)throw Error('Toplamları doğrulanamayan ekstreyi kaydetmeden önce uyarıyı onayla.');
-  const lookup=C.indexCategorySuggestions(state,{includeConflicts:true});
+  const lookup=pdfCategoryLookup();
   const rows=pending.rows.map((row,index)=>{
-   const {category,explicit}=pdfImportCategory(row,lookup,importDraft.suggestions.get(index));
-   return explicit?{...row,category,categoryConfirmed:true}:{...row,category};
+   const {category,explicit,automatic}=pdfImportCategory(row,lookup,importDraft.suggestions.get(index));
+   return explicit||automatic?{...row,category,categoryConfirmed:true}:{...row,category};
   });
   try{commit(C.importStatement(state,{...pending,rows},$('import-account').value));}
   catch(error){
@@ -1349,7 +1378,7 @@ $('main').addEventListener('change',event=>{
   const index=Number(field.dataset.categorySuggestion);
   if(field.checked)importDraft.suggestions.set(index,field.value);
   else importDraft.suggestions.delete(index);
-  const {category}=pdfImportCategory(pending.rows[index],C.indexCategorySuggestions(state,{includeConflicts:true}),importDraft.suggestions.get(index));
+  const {category}=pdfImportCategory(pending.rows[index],pdfCategoryLookup(),importDraft.suggestions.get(index));
   field.closest('.import-row').querySelector('.import-row-category').textContent=category?' · '+category:'';
  }
 });
