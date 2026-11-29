@@ -220,3 +220,53 @@ test('QNB reads only the explicitly mapped official debt, preserving unknown or 
   assert.throws(()=>parseStatement(text(first,'120,00 20,00 USD 500,00')),/para birimi/i);
   assert.equal(parseStatement(text(first,'121,00 20,00 500,00')).reconciliation.status,'mismatch');
 });
+
+test('QNB reads context-specific PDFBox glyphs and ignores an unpaired footer debt column',()=>{
+ const text=[
+  'QNB SENTETIK',
+  'Hesap Kesim Tarihi : 05/11/2026',
+  'D\x06nem Borcu : 1,220.00 TL',
+  'Asgari \x07deme Tutarı : 400.00 TL',
+  'Son \x07deme Tarihi Kart Bilgisi 17/11/2026',
+  'İşlem Tarihi Açıklama Tutar Taksit ParaPuan',
+  '\x07nceki D\x06nem Bakiyeniz 1,200.00 2,500',
+  '01/11/2026 SENTETIK MARKET 50.00',
+  '04/11/2026 \x08deme - Te\x01ekk\x00r Ederiz - -30.00',
+  'Hesap \x07zetiniz',
+  'Sarmalanmış sentetik özet',
+  'D\x06nem Borcu',
+  '5.00 10.00 15.00 20.00 50.00 100.00 1,220.00',
+ ].join('\n');
+ const read=parseStatement(text);
+ assert.equal(read.reconciliation.previousDebt,120000);
+ assert.equal(read.debt,122000);
+ assert.equal(read.reconciliation.status,'verified');
+ assert.equal(read.due,null);
+ assert.deepEqual(read.rows.map(r=>[r.kind,r.amount]),[['expense',5000],['cardPayment',3000]]);
+ const plain=parseStatement(text.replace('D\x06nem Borcu :','Dönem Borcu :')
+  .replace('\x07nceki D\x06nem Bakiyeniz','Önceki Dönem Bakiyeniz').split('\nHesap \x07zetiniz')[0]);
+ assert.deepEqual(read.rows.map(r=>r.importKey),plain.rows.map(r=>r.importKey));
+
+ assert.equal(read.rows[1].importKey,JSON.stringify(['QNB','2026-11','2026-11-04','\x08deme - Te\x01ekk\x00r Ederiz -',-3000,''])+'|1');
+ const due=label=>parseStatement(text.replace('Son \x07deme Tarihi Kart Bilgisi 17/11/2026',label)).due;
+ assert.equal(parseStatement(text+'\nHesap Kesim Tarihi 05/11/2026  Son \x02deme Tarihi 18/11/2026').due,'2026-11-18');
+ assert.equal(due('Son \x07deme Tarihi : 17/11/2026'),'2026-11-17');
+ assert.equal(due('Son \x07deme Tarihi\n17 Kasım 2026'),'2026-11-17');
+ assert.equal(due('Son \x07deme Tarihi 17/11/2026 Kart Bilgisi'),null);
+});
+
+test('QNB reads a first-page labelled due date before a comma without using a next-period date',()=>{
+ const head='Musteri Bilgileri Kart Numarasi Sentetik Son \x07deme Tarihi 18 Kasım 2026, Ekstre';
+ const read=(line,tail='')=>parseStatement([
+  'QNB','Hesap Kesim Tarihi: 05/11/2026','Dönem Borcu: 50.00','Önceki Dönem Bakiyeniz: 0.00',
+  line,'01/11/2026 SENTETIK 50.00',tail,
+ ].join('\n')).due;
+ const next='Bir sonraki hesap kesim tarihiniz 05/12/2026 bir sonraki son \x02deme tarihiniz 18/12/2026';
+ assert.equal(read(head,next),'2026-11-18');
+ assert.equal(read('Kredi Kartı Numarası : Sentetik Alan Son \x07deme Tarihi: 18 Kasım 2026, Ekstre',next),'2026-11-18');
+ assert.equal(read('',next),null);
+ assert.equal(read('SENTETIK '+head.slice(head.indexOf('Son'))),null);
+ assert.equal(read(head.replace('Son','Bir sonraki son')),null);
+ assert.equal(read(head.replace('2026,','2026 19 Kasım 2026,')),null);
+ assert.equal(read('',head),null);
+});

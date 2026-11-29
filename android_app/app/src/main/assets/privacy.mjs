@@ -6,7 +6,10 @@ const referenceLabel=/(?:^|[^\p{L}\p{N}])(?:REF(?:ERANS)?|RRN|ISLEM\s*(?:NO|NUMA
 
 function plausibleCardNumber(value){
  const digits=value.replace(/\D/g,'');
- if(!/^[2-6]/.test(digits)||new Set(digits).size<2)return false;
+ return /^[2-6]/.test(digits)&&new Set(digits).size>=2&&hasCardChecksum(digits);
+}
+
+function hasCardChecksum(digits){
  let sum=0,double=false;
  for(let i=digits.length-1;i>=0;i--){
   let digit=Number(digits[i]);
@@ -32,6 +35,15 @@ export function replacePaymentIdentifiers(value,replacement){
   });
  }
  return value;
+}
+
+// The old QNB key redactor also masked a non-PAN reference formatted 2-4-4-4.
+export function isUnmaskedQnbLegacyReference(source){
+ if(typeof source!=='string'||/\[kart(?::\d+)?\]/i.test(source)||maskPaymentIdentifiers(source)!==source)return false;
+ const candidates=[...source.matchAll(/(?<!\d)(?:\d[ -]?){13,19}(?!\d)/g)];
+ if(candidates.length!==1)return false;
+ const value=candidates[0][0].trimEnd();
+ return /^\d{2}(?:[ -]\d{4}){3}$/.test(value)&&!hasCardChecksum(value.replace(/\D/g,''));
 }
 
 export function maskPdfSource(row){

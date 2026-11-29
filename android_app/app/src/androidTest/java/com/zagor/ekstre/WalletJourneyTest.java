@@ -297,10 +297,12 @@ public class WalletJourneyTest {
   Context context=InstrumentationRegistry.getInstrumentation().getTargetContext();
   PDFBoxResourceLoader.init(context);
   String[][] statements={
-   {"QNB","Hesap Kesim Tarihi: 05/10/2026","Onceki Donem Hesap Ozeti Borcu: 0.00",
-    "Asgari Odeme Tutari (TL)    Donem Borcu (TL)    Toplam Kart Borcu (TL)",
-    "12,00    64,00    90,00",
-    "01/10/2026 KOMAGENE 10.00","02/10/2026 YEMEN KAHVESI 20.00","03/10/2026 SENTETIK ECZANESI 30.00","04/10/2026 KOMAGENE MARKET 4.00"},
+   {"QNB","Hesap Kesim Tarihi: 05/10/2026","Donem Borcu: 64.00 TL",
+    "Islem Tarihi Aciklama Tutar Taksit ParaPuan","Onceki Donem Bakiyeniz 0.00 2,500",
+    "01/10/2026 KOMAGENE 02 1234 2345 3456 10.00","02/10/2026 YEMEN KAHVESI 20.00",
+    "03/10/2026 SENTETIK ECZANESI 30.00","04/10/2026 KOMAGENE MARKET 4.00",
+    "Hesap Ozetiniz","Donem Borcu","2.00 4.00 6.00 8.00 10.00 14.00 64.00",
+    "Hesap Kesim Tarihi 05/10/2026  Son Odeme Tarihi 18/10/2026"},
    {"YAPI VE KREDI","Hesap Ozeti Tarihi: 05.11.2026","Onceki Hesap Ozeti Borcu (TL): 0,00","Hesap Ozeti Borcu (TL): 64,00",
     "Islem Tarihi Aciklama Harcama (TL) Worldpuan",
     "01.11.2026 KOMAGENE 10,00 0,00","02.11.2026 YEMEN KAHVESI 20,00 0,00","03.11.2026 SENTETIK ECZANESI 30,00 0,00","04.11.2026 KOMAGENE MARKET 4,00 0,00"}
@@ -336,6 +338,14 @@ public class WalletJourneyTest {
      assertEquals("Stored categories",expectedCategories,js(a,rows+".map(row=>row.category)"));
      assertEquals("Stored cents","[1000,2000,3000,400]",js(a,rows+".map(row=>row.amount)"));
      assertEquals("Only the official labelled debt persists","6400",js(a,"JSON.parse(Android.load()).statements.at(-1).debt"));
+     if(i==0){
+      String original=js(a,"Android.load()");
+      click(a,"[data-action=pdf]");waitPicker();selectDownload(name);
+      waitJs(a,"!!document.querySelector('[data-action=confirmImport]:enabled')");
+      click(a,"[data-action=confirmImport]");
+      waitJs(a,"!document.querySelector('.statement-preview')");
+      assertEquals("The non-PAN legacy mask can replay without modifying the saved rows",original,js(a,"Android.load()"));
+     }
     }finally{context.getContentResolver().delete(uri,null,null);}
    }
    a.recreate();

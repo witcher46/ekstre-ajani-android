@@ -304,7 +304,9 @@ window.onPdfText=async (text,request)=>{
   pending=parsed;
   importDraft={account:'',acknowledged:false,suggestions:new Map()};
   go('import');$('statement-preview-title')?.focus();
-  notice('PDF okundu. Kartı seçip önizlemeyi onayla.');
+  notice(parsed.reconciliation.status==='mismatch'?'PDF okundu. Tutar farkı nedeniyle aktarım kapalı.':
+   parsed.reconciliation.status==='unverified'?'PDF okundu. Kaydetmeden önce okunan hareketleri kontrol et.':
+   'PDF okundu. Kartı seçip önizlemeyi onayla.');
  }catch(e){window.onPdfError(e.message,request);}
 };
 function backFallback(){
@@ -1346,7 +1348,8 @@ const actions={
   try{commit(C.importStatement(state,{...pending,rows},$('import-account').value));}
   catch(error){
    const message=$('statement-save-error');
-   if(message){message.textContent=error.message;message.hidden=false;}
+   importDraft.saveError=error.message;
+   if(message){message.textContent=error.message;message.hidden=false;message.focus();}
    throw error;
   }
   period=pending.period;pending=null;render();$('statement-history-title')?.focus();notice('Ekstre kaydedildi.');
@@ -1359,7 +1362,12 @@ function updateImportTarget(field){
 }
 function rememberImportAccount(field){
  importDraft.account=field.value;
+ importDraft.saveError='';
  updateImportTarget(field);
+ $('statement-import-target').innerHTML=V.pdfImportTarget(state,pending,field.value);
+ const error=$('statement-save-error');
+ error.textContent='';
+ error.hidden=true;
 }
 $('fields').addEventListener('change',event=>{
  if(event.target.matches('[data-csv-target]'))updateImportTarget(event.target);
