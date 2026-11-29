@@ -1,5 +1,6 @@
 const openRoute=require('./journey-navigation.cjs');
 const checkFinalMotion=require('./final-motion-journey.cjs');
+const checkUi8811=require('./ui-8811-journey.cjs');
 const {chromium}=require(process.env.PLAYWRIGHT_PATH||'playwright');
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
@@ -1361,6 +1362,11 @@ async function checkDialog(page,opener,expectedTitle,{checkAccountLabel=false}={
       await checkMoreNavigation(browser);
       await checkDashboardLayouts(browser);
     }
+    const focused=process.argv.find(arg=>arg==='--ui-8811'||arg.startsWith('--ui-8811='));
+    if(focused){
+      await checkUi8811(browser,serveWallet,focused.split('=')[1]);
+      return;
+    }
     const finalMotion=process.argv.find(arg=>arg==='--final-motion'||arg.startsWith('--final-motion='));
     if(finalMotion){
       await checkFinalMotion(browser,serveWallet,finalMotion.split('=')[1]);
@@ -1405,6 +1411,7 @@ async function checkDialog(page,opener,expectedTitle,{checkAccountLabel=false}={
     await checkTouchFeedback(browser);
     await checkTabMotion(browser);
     await checkFinalMotion(browser,serveWallet);
+    await checkUi8811(browser,serveWallet);
     await checkTransactionEmptyStates(browser);
     await checkTransactionForms(browser);
     await checkShowMore(browser);

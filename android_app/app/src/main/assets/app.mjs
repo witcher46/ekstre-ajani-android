@@ -218,8 +218,9 @@ function restoreFocus(target,{returning=false}={}){
 const {open:modal,openSheet,close:closeModal,showError:showDialogError}=createDialog($('modal'),{
  captureOpener:()=>focusTarget(actionTrigger||document.activeElement),
  restoreFocus,
+ guardBackdropClick:guardRepeatedActivation,
 });
-function transactionDialog(title,fields,save,label,{manualEntry=false,savedMessage}={}){
+function transactionDialog(title,fields,save,label,{manualEntry=false,savedMessage,backdrop}={}){
  if(savedMessage&&$('toast').dataset.tone==='success'){
   $('toast').classList.remove('visible');
   $('status-announcement').textContent='';
@@ -229,6 +230,7 @@ function transactionDialog(title,fields,save,label,{manualEntry=false,savedMessa
   dismissLabel:save?'Vazgeç':undefined,
   manualEntry:manualEntry&&tabMotion.matches,
   afterSave:savedMessage?()=>notice(savedMessage,{tone:'success'}):undefined,
+  backdrop,
  });
 }
 const planDialog=(title,fields,save,label,destructive=false)=>modal(title,fields,save,label,undefined,{
@@ -514,6 +516,23 @@ function clearReducedMotionEntries({matches}){
 }
 if(tabMotion.addEventListener)tabMotion.addEventListener('change',clearReducedMotionEntries);
 else tabMotion.addListener?.(clearReducedMotionEntries);
+function selectPeriod(value,{fromChart=false}={}){
+ if(!value)return;
+ if(!C.validDate(value+'-01')){
+  $('period').value=period;
+  errorNotice('Geçerli bir takvim ayı seç.');
+  return;
+ }
+ if(fromChart&&value===period)return;
+ const highlightMonth=isReportPage(page)&&value!==period&&tabMotion.matches;
+ const scrollLeft=$('main').querySelector('.report-chart-scroll')?.scrollLeft;
+ period=value;render();
+ const chart=$('main').querySelector('.report-chart-scroll');
+ if(chart&&scrollLeft!==undefined)chart.scrollLeft=scrollLeft;
+ const control=fromChart?chart?.querySelector('[data-select-report-month="'+value+'"]'):$('period');
+ control?.focus({preventScroll:true});
+ if(highlightMonth)chart?.querySelector('[aria-current="date"] time')?.classList.add('report-month-entry');
+}
 function render({tabEntry=false,walletEntry=false}={}){
  $('nav').innerHTML=renderBottomNavigation(page);
  document.body.dataset.surface=loadFailed?'recovery':activeBottomPage(page);
@@ -549,7 +568,8 @@ function render({tabEntry=false,walletEntry=false}={}){
   html=transactionsView(rows,filteredExpenses,periodControl,modeControl);
  }else if(page==='plan'){
   html=V.planView(ctx,C.summary(state,period,mode),rows);
- }else if(page==='reports'){html=V.reportsView(ctx);
+ }else if(page==='reports'){
+  html=V.reportsView({...ctx,cycleMovementsOpen:$('report-cycle-movements')?.open});
  }else if(page==='reportCategory'){html=V.reportCategoryView(ctx,detailId);
  }else if(page==='import'){
   if(pending){
@@ -578,17 +598,7 @@ function render({tabEntry=false,walletEntry=false}={}){
   ['f-report-account',value=>{reportFilters.accountId=value;}],
  ])$(id)?.addEventListener('change',e=>{update(e.target.value);render();$(id)?.focus({preventScroll:true});});
  requestAnimationFrame(fitLayout);
- $('period')?.addEventListener('change',e=>{
-  if(!e.target.value)return;
-  if(!C.validDate(e.target.value+'-01')){
-   e.target.value=period;
-   errorNotice('Geçerli bir takvim ayı seç.');
-   return;
-  }
-  const highlightMonth=isReportPage(page)&&e.target.value!==period&&tabMotion.matches;
-  period=e.target.value;render();$('period')?.focus({preventScroll:true});
-  if(highlightMonth)$('main').querySelector('.report-chart [aria-current="date"] time')?.classList.add('report-month-entry');
- });
+ $('period')?.addEventListener('change',e=>selectPeriod(e.target.value));
  $('search')?.addEventListener('input',e=>{
   query=e.target.value;
   const result=transactionResults(rows,filteredExpenses);
@@ -801,7 +811,7 @@ function transactionForm(existing,preset='expense'){
    next=C.saveMerchantRule(next,name,t.category,rule?.id,{autoApplyPdf:name===pdfName?true:undefined});
   }
   commit(next);
- },undefined,{manualEntry:!isEdit,savedMessage});
+ },undefined,{manualEntry:!isEdit,savedMessage,backdrop:!isEdit&&['expense','income'].includes(preset)?'pristine':false});
  function updateFields(){
   const kind=$('f-kind').value,current=$('f-account').value,filter=a=>kind==='income'||['payment','transfer'].includes(kind)?a.type!=='card':kind==='cardPayment'?a.type==='card':true;
   $('f-account').innerHTML=accountOptions(filter,current);const account=$('f-account').value;
@@ -1015,7 +1025,7 @@ function openQuickAdd(){
    <span class="row-icon">${uiIcon(icon)}</span>
    <span><strong>${label}</strong>${description?`<small id="quick-payment-help">${description}</small>`:''}</span>
    ${uiIcon('next')}
-  </button>`).join('')}</div>`,null);
+  </button>`).join('')}</div>`,null,undefined,{backdrop:'menu'});
 }
 
 function hasBalanceStorage(){
@@ -1225,6 +1235,7 @@ const actions={
   });
  },
  quickAdd:openQuickAdd,
+ selectReportMonth:()=>{if(isReportPage(page))selectPeriod(actionTrigger.dataset.selectReportMonth,{fromChart:true});},
  openMore,
  selectMorePage,
  quickPayCard:()=>{
