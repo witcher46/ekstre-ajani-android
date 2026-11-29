@@ -277,7 +277,7 @@ function qnbDueDate(lines,cut){
  const dueAtEnd=new RegExp('(?:^|[ \\t|])('+dueLabel+'\\s*:?\\s*(?:'+numeric+'|'+named+'))$','i');
  const onlyDate=new RegExp('^(?:'+numeric+'|'+named+')$','i');
  const cardOrCustomerHeader=/\b(?:(?:Musteri|Kart|Kredi Kart)\s+(?:Numarasi|Numaraniz|No(?:nuz)?|Bilgileri(?:niz)?)|Kredi Karti\s+Numarasi)\b/i;
- const commaDue=new RegExp('\\b('+dueLabel+'\\s*:?\\s*(?:'+numeric+'|'+named+')),(?:[ \\t]+[A-Za-z]+)+:?[ \\t]*$','i');
+ const commaDue=new RegExp('\\b('+dueLabel+'\\s*:?\\s*(?:'+numeric+'|'+named+')),(?:[ \\t]+[A-Za-z]+(?:\\x06[A-Za-z]+)?)+:?[ \\t]*$','i');
  const dueLabels=new RegExp('\\b'+dueLabel+'\\b','gi');
  const dates=new Set(),continuations=new Set();
  let movements=false;

@@ -264,6 +264,7 @@ test('QNB reads a first-page labelled due date before a comma without using a ne
  const next='Bir sonraki hesap kesim tarihiniz 05/12/2026 bir sonraki son \x02deme tarihiniz 18/12/2026';
  assert.equal(read(head,next),'2026-11-18');
  assert.equal(read('Kredi Kartı Numarası : Sentetik Alan Son \x07deme Tarihi: 18 Kasım 2026, Ekstre',next),'2026-11-18');
+ assert.equal(read('Kredi Kartı Numarası : Sentetik Alan Son \x07deme Tarihi: 18 Kasım 2026, Sent\x06tik',next),'2026-11-18');
  assert.equal(read('',next),null);
  assert.equal(read('SENTETIK '+head.slice(head.indexOf('Son'))),null);
  assert.equal(read(head.replace('Son','Bir sonraki son')),null);
