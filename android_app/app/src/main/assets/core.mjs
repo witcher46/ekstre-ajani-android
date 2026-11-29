@@ -1,4 +1,5 @@
-import {maskPdfRows,pdfIdentityKeyId} from './privacy.mjs';
+import {maskPdfRows,pdfIdentityKeyId,isUnmaskedQnbLegacyReference,maskPaymentIdentifiers} from './privacy.mjs';
+import {qnbDamagedPayment} from './qnb-payment.mjs';
 import {validateBalanceApprovals} from './balance-approval-storage.mjs';
 
 export const merchantKey=value=>String(value??'').normalize('NFKD').replace(/\p{M}/gu,'').replace(/ı/g,'i').toUpperCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim();
@@ -925,15 +926,42 @@ export function sanitizePdfSources(s){
  const transactions=maskPdfRows(s.transactions,row=>sourceOf(row)==='pdf');
  return transactions.some((row,index)=>row!==s.transactions[index])?{...s,transactions}:s;
 }
-function matchPdfReplay(previous,incoming){
- if(!previous.length)return new Map();
- const needsReview=()=>Error('PDF tekrar aktarımı inceleme gerektiriyor. İşlem kimliği güvenle doğrulanamadı. Mevcut ekstreyi ve yeni PDF’yi karşılaştır.');
+function qnbCorrectionEligible(p,saved){
+ return p.bank==='QNB'&&saved?.bank===p.bank&&saved.cut===p.cut&&
+  p.reconciliation?.status==='verified'&&p.reconciliation.difference===0&&
+  p.debt!==null&&p.reconciliation.statementDebt===p.debt&&p.reconciliation.expectedDebt===p.debt;
+}
+function canCorrectQnbPayment(old,row,s,stem,count){
+ if(old.kind!=='refund'||row.kind!=='cardPayment'||sourceOf(old)!=='pdf'||count!==1||
+    !old.sourceDesc||row.sourceDesc!==old.sourceDesc||!qnbDamagedPayment.test(old.sourceDesc)||
+    /\[kart(?::\d+)?\]/i.test(old.sourceDesc)||maskPaymentIdentifiers(old.sourceDesc)!==old.sourceDesc||
+    !old.merchantName||old.desc!==old.merchantName||old.category!=='Diğer'||
+    old.note||old.reviewed||old.categoryConfirmed||old.installment||old.installmentPlan||old.target||
+    old.linkedTo||old.previousLinkedTo||old.matchStatus||old.matchCandidates||old.matchReason)return false;
+ let parts;
+ try{parts=JSON.parse(stem);}catch{return false;}
+ if(!Array.isArray(parts)||parts.length!==6||parts[0]!=='QNB'||parts[1]!==old.period||
+    parts[2]!==old.date||typeof parts[3]!=='string'||parts[4]!==-old.amount||parts[5]!=='')return false;
+ const payment={...old,kind:'cardPayment'};
+ return !s.transactions.some(t=>t.id!==old.id&&(
+  t.linkedTo===old.id||t.previousLinkedTo===old.id||t.matchCandidates?.includes(old.id)||
+  (sourceOf(t)!=='pdf'&&sameEconomic(t,payment))
+ ));
+}
+
+function matchPdfReplay(previous,incoming,bank,canCorrect){
+ const corrections=new Map();
+ if(!previous.length)return {priorRows:new Map(),corrections};
+ const needsReview=(source='İşlem kimliği güvenle doğrulanamadı.',date)=>Error(
+  'PDF tekrar aktarımı inceleme gerektiriyor. '+source+
+  (validDate(date)?' İşlem tarihi: '+date+'.':'')+' Kayıtlı ekstre ile okunan hareketleri karşılaştır.');
+ const masked=/\[kart(?::\d{4})?\]/;
  const keyStem=key=>key.replace(/\|[1-9]\d*$/,'');
  const index=rows=>{
   const byKey=new Map(),counts=new Map();
   for(const row of rows){
    const key=row.importKey;
-   if(typeof key!=='string'||!key||/\[kart(?::\d{4})?\]/.test(key)||byKey.has(key))throw needsReview();
+   if(typeof key!=='string'||!key||byKey.has(key))throw needsReview();
    byKey.set(key,row);
    const stem=keyStem(key);
    counts.set(stem,(counts.get(stem)??0)+1);
@@ -946,20 +974,53 @@ function matchPdfReplay(previous,incoming){
   const stem=keyStem(key);
   const count=original.counts.get(stem);
   if(!row||replacement.counts.get(stem)!==count||(count>1&&pdfIdentityKeyId(key))||
-     row.kind!==old.kind||row.amount!==old.amount||row.date!==old.date||row.period!==old.period||
+     row.amount!==old.amount||row.date!==old.date||row.period!==old.period||
      (row.installment||'')!==(old.installment||'')||
      (old.sourceDesc!==undefined&&row.sourceDesc!==undefined&&old.sourceDesc!==row.sourceDesc)){
-   throw needsReview();
+   throw needsReview('Kayıtlı bir hareket yeni PDF’de aynı bilgilerle doğrulanamadı.',old.date);
+  }
+  if(masked.test(key)&&!(bank==='QNB'&&key.includes('[kart]')&&!/\[kart:\d{4}\]/.test(key)&&count===1&&
+     old.sourceDesc===row.sourceDesc&&isUnmaskedQnbLegacyReference(old.sourceDesc))){
+   throw needsReview('Maskeli işlem kimliği güvenle doğrulanamadı.',old.date);
+  }
+  if(row.kind!==old.kind){
+   if(!canCorrect?.(old,row,stem,count)||previous.length!==incoming.length){
+    throw needsReview('Kayıtlı hareketin türü bu PDF’de okunan türden farklı. Hareketin türünü ve tutarını karşılaştır.',old.date);
+   }
+   corrections.set(old.id,row.desc);
   }
  }
- return original.byKey;
+ // A new masked row has no prior unmasked source with which to prove a safe replay.
+ for(const key of replacement.byKey.keys()){
+  if(masked.test(key)&&!original.byKey.has(key))throw needsReview();
+ }
+ return {priorRows:original.byKey,corrections};
+}
+export function qnbReplayCorrectionCount(s,p,saved){
+ if(!qnbCorrectionEligible(p,saved))return 0;
+ const previous=s.transactions.filter(row=>row.statement===saved.id);
+ try{
+  return matchPdfReplay(previous,maskPdfRows(p.rows),'QNB',(old,row,stem,count)=>canCorrectQnbPayment(old,row,s,stem,count)).corrections.size;
+ }catch{return 0;}
 }
 export function importStatement(s,p,account){
  if(p.reconciliation?.status==='mismatch')throw Error('Ekstre toplamları uyuşmuyor; aktarım kaydedilmedi.');
  const a=s.accounts.find(x=>x.id===account);if(!a||a.type!=='card')throw Error('Bir kredi kartı seç.');const next=structuredClone(sanitizePdfSources(s)),key=account+'|'+p.period;
  const incoming=maskPdfRows(p.rows);
  const previous=next.transactions.filter(t=>t.statement===key);
- const priorRows=matchPdfReplay(previous,incoming);
+ const saved=next.statements.find(statement=>statement.id===key);
+ const canCorrect=qnbCorrectionEligible(p,saved)?(old,row,stem,count)=>canCorrectQnbPayment(old,row,next,stem,count):null;
+ const {priorRows,corrections}=matchPdfReplay(previous,incoming,saved?.bank===p.bank?p.bank:null,canCorrect);
+ const statement={id:key,account,bank:p.bank,period:p.period,cut:p.cut,due:p.due,debt:p.debt,imported:today(),
+  reconciliationStatus:p.reconciliation?.status==='verified'?'verified':'unverified',importedMovementCount:p.rows.length};
+ if(corrections.size){
+  next.transactions=next.transactions.map(row=>{
+   const description=corrections.get(row.id);
+   return description?{...row,kind:'cardPayment',desc:description,merchantName:description}:row;
+  });
+  next.statements=next.statements.map(row=>row===saved?statement:row);
+  return validate(next);
+ }
  next.transactions=next.transactions.filter(t=>t.statement!==key);
  const candidates=[...next.transactions];
  for(const r of incoming){
@@ -974,7 +1035,7 @@ export function importStatement(s,p,account){
   }else markCandidate(row,candidates);
   next.transactions.push(row);
  }
- next.statements=next.statements.filter(x=>x.id!==key);next.statements.push({id:key,account,bank:p.bank,period:p.period,cut:p.cut,due:p.due,debt:p.debt,imported:today(),reconciliationStatus:p.reconciliation?.status==='verified'?'verified':'unverified',importedMovementCount:p.rows.length});return validate(repairReferences(preferPdfAcrossCut(next)));
+ next.statements=next.statements.filter(x=>x.id!==key);next.statements.push(statement);return validate(repairReferences(preferPdfAcrossCut(next)));
 }
 export function importCsv(s,rows,account){
  const a=s.accounts.find(a=>a.id===account);

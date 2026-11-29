@@ -447,8 +447,9 @@ function reconciliationPreview(ctx,pending) {
   const r = pending.reconciliation || {status:'unverified',missing:[],reasons:['Belgede karşılaştırılabilir başlık toplamları doğrulanamadı.']};
   const labels = {verified:'Toplamlar doğrulandı',unverified:'Toplamlar doğrulanamadı',mismatch:'Mutabakat farkı var · aktarım kapalı'};
   return `<section class="reconciliation ${r.status==='verified'?'verified':'warning'}" aria-label="Ekstre mutabakatı">
-    <details ${r.status==='mismatch'?'open':''}><summary>${ctx.esc(labels[r.status] || labels.unverified)}</summary>
+    <details ${r.status!=='verified'?'open':''}><summary>${ctx.esc(labels[r.status] || labels.unverified)}</summary>
       <dl class="card-details">${detail(ctx,'Hesap kesimi',pending.cut)}${detail(ctx,'Son ödeme tarihi',pending.due)}${detail(ctx,'Önceki dönem borcu',r.previousDebt,true)}${detail(ctx,'Belgedeki dönem borcu',r.statementDebt ?? pending.debt,true)}${detail(ctx,'Hareketlerden beklenen dönem borcu',r.expectedDebt,true)}${detail(ctx,'Mutabakat farkı',r.difference,true)}</dl>
+      ${r.status==='mismatch'?'<p>Belgedeki dönem borcunu beklenen tutarla karşılaştır. Beklenen tutar, önceki dönem borcu + brüt harcama − kart ödemesi − iade ve indirimlerdir. Alttaki okunan hareketlerde bu üç grubu kontrol et. Fark varken kayıt yapılamaz.</p>':r.status==='unverified'?'<p>Okunamayan başlıklar aşağıda. Kaydetmeden önce alttaki harcama, ödeme ve iade satırlarını PDF ile karşılaştır.</p>':''}
       ${(r.reasons || []).length?`<ul>${r.reasons.map(reason=>`<li>${ctx.esc(reason)}</li>`).join('')}</ul>`:''}
       ${(r.missing || []).length?`<p>Okunamayan alanlar: ${r.missing.map(item=>ctx.esc(statementFields[item] || item)).join(', ')}</p>`:''}
     </details>
@@ -611,6 +612,24 @@ export function csvImportPreview(ctx,rows,categoryChoices) {
     <p class="notice">Daha önce işlenen satırlar atlanır. Olası çakışmalar incelemeye alınır.</p></div>`;
 }
 
+export function pdfImportTarget(state,pending,account){
+ const card=state.accounts.find(row=>row.id===account&&row.type==='card');
+ if(!card)return '<p class="notice" role="status">Önce hedef kredi kartını seç.</p>';
+ const saved=state.statements.find(row=>row.account===account&&row.period===pending.period);
+ if(saved){
+  const guidance=saved.bank&&saved.bank!==pending.bank?
+   'Bu dönem için başka bir bankanın ekstresi kayıtlı. Hedef kartı ve dosyayı kontrol et.':
+   'Bu dönem için kayıtlı ekstre var. Aynı dosyayı tekrar aktarmak istiyorsan kayıtlı hareketleri karşılaştır.';
+  const corrections=C.qnbReplayCorrectionCount(state,pending,saved);
+  return `<p class="notice" role="status">${esc(card.name)} · ${esc(pending.period)}. ${esc(guidance)}</p>
+   ${corrections?`<p class="notice">Kaydettiğinde iade olarak okunmuş ${esc(corrections)} hareket yerinde kart ödemesine düzeltilecek. Kayıtlar ve kategoriler korunur.</p>`:''}
+   <button type="button" class="statement-detail-button" data-statement-view="${esc(saved.id)}">Kayıtlı ekstreyi aç</button>`;
+ }
+ const other=state.statements.some(row=>row.account!==account&&row.period===pending.period&&row.bank===pending.bank);
+ return `<p class="notice" role="status">${esc(card.name)} · ${esc(pending.period)} için yeni ekstre.
+  ${other?'Bu banka ve dönem başka bir kartta kayıtlı. Tekrar aktarım için önce o kartı seç.':''}</p>`;
+}
+
 export function importView(ctx,pending,failure) {
   const {state,esc} = ctx;
   let preview = '';
@@ -629,6 +648,7 @@ export function importView(ctx,pending,failure) {
         <div>${cardPicker('import-account','Hedef kredi kartı',cards,{selected:selectedCard,displayId:'import-account-display'})}</div>
         <button type="button" data-action="addImportCard">+ Kart ekle</button>
       </div>
+      <div id="statement-import-target">${pdfImportTarget(state,pending,selectedCard?.id)}</div>
       <h3 class="statement-totals-title">Okunan hareketlerin toplamı</h3>
       ${totalsList(ctx,rows.length?(pending.reconciliation?.totals||statementTotals(rows)):{})}
       ${needsAcknowledgement?'<p class="notice">Bu tutarlar okunan satırlara aittir. Ekstre toplamı için mutabakat durumunu kontrol et.</p>':''}
@@ -637,7 +657,7 @@ export function importView(ctx,pending,failure) {
       <div class="preview-movements"><h3 id="preview-movement-title">Okunan hareketler</h3><div class="preview import-preview" role="region" aria-labelledby="preview-movement-title" tabindex="0">
         ${pdfMovementGroups(ctx,rows) || noRows('Okunmuş hareket yok.')}</div></div>
       <p class="notice">Aynı kartın aynı dönemini tekrar aktarmak ekstre hareketlerini yeniler. Kayıtlı kategoriler ve manuel kayıtlar korunur.</p>
-      <p class="warning" id="statement-save-error" hidden></p>
+      <p class="warning" id="statement-save-error" tabindex="-1" ${ctx.importDraft.saveError?'':'hidden'}>${esc(ctx.importDraft.saveError??'')}</p>
       <div class="preview-actions"><button class="primary" data-action="confirmImport" ${blocked || !cards.length || !rows.length || (needsAcknowledgement && !ctx.importDraft.acknowledged) ? 'disabled' : ''}>Onayla ve kaydet</button><button data-action="cancelImport">Vazgeç</button></div>
     </section>`;
   }

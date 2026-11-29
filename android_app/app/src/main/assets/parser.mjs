@@ -1,14 +1,17 @@
 import {addCents,merchantKey,money,validDate} from './core.mjs';
 import {maskPaymentIdentifiers,maskPdfRows,replacePaymentIdentifiers} from './privacy.mjs';
 import {signPdfIdentity} from './pdf-identity.mjs';
+import {qnbDamagedPayment} from './qnb-payment.mjs';
 // Keep this normalization unchanged: 0.1.1 import keys depend on its exact output.
 export function clean(s){return String(s).replace(/\u00a0/g,' ').replace(/PE(?:\(cid:\d+\)){1,3}N/gi,'PESIN').replace(/\(cid:\d+\)deme/gi,'Odeme').replace(/\(cid:\d+\)ndirim/gi,'Indirim').replace(/\(cid:\d+\)/g,'').replace(/[çğıöşüÇĞİÖŞÜ]/g,c=>({'ç':'c','ğ':'g','ı':'i','ö':'o','ş':'s','ü':'u','Ç':'C','Ğ':'G','İ':'I','Ö':'O','Ş':'S','Ü':'U'})[c]);}
 // QNB's PDF fonts reuse control codes across glyphs. Decode only recognized labels.
 // Never preprocess the raw source or legacy import keys with these replacements.
 const qnbLabels = [
- [/[Öö\u0000\u0003]nceki\s+D[ö\u0000\u0002]nem(?=\s+Bakiyeniz\b)/gi,'Önceki Dönem'],
- [/\bD\u0002nem(?=\s+Borcu\b)/gi,'Dönem'],
- [/\bSon\s+\u0003deme(?=\s+Tarihi\b)/gi,'Son Ödeme'],
+ [/[Öö\u0000\u0003\u0007]nceki\s+D[ö\u0000\u0002\u0006]nem(?=\s+Bakiyeniz\b)/gi,'Önceki Dönem'],
+ [/\bD[\u0002\u0006]nem(?=\s+Borcu\b)/gi,'Dönem'],
+ [/\bSon\s+[\u0002\u0003\u0007]deme(?=\s+Tarihi\b)/gi,'Son Ödeme'],
+ [/\bAsgari\s+\u0007deme(?=\s+Tutar[ıi]\b)/gi,'Asgari Ödeme'],
+ [/^([ \t]*Hesap[ \t]+)\u0007zetiniz(?=[ \t]*:?\r?$)/gim,'$1Özetiniz'],
  [/(^|[ \t])\u0004deme(?=\s*-\s*Tesekk\u0000r\s+Ederiz\b)/gim,'$1Ödeme'],
  [/\bTesekk\u0000r(?=\s+Ederiz\b)/gi,'Teşekkür'],
  [/\bEyl\u0006l\b/gi,'Eylül'],
@@ -81,6 +84,7 @@ function classifyMerchant(desc){
 }
 export function pdfMerchantAliasCategory(desc){return classifyMerchant(desc).alias;}
 export function categorize(desc){return classifyMerchant(desc).category;}
+
 function displayDescription(s){
  return s.replace(/\u00a0/g,' ')
   .replace(/\bPE(?:\(cid:\d+\)){1,3}N\b/gi,'PEŞİN')
@@ -244,6 +248,67 @@ function qnbSummaryTables(lines,requireTry){
  return {text:plain.join('\n'),statement:result(amounts.statement),previous:result(amounts.previous)};
 }
 
+// The late QNB summary may contain one detached label above unrelated columns.
+function qnbHeaderLines(lines){
+ let movements=false,footer=false,pointsColumn=false;
+ const printedCarryover=new RegExp(String.raw`^([ \t]*${qnbCarryover}[ \t]+(?:${tryCurrency}[ \t]+)?${enMoney}(?:[ \t]+${tryCurrency})?)[ \t]+[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)[ \t]*$`,'iu');
+ const bareDebt=new RegExp('^(?:'+debtLabels+')\\s*:?$','i');
+ const number=new RegExp('^'+qnbSummaryNumber+'$');
+ return lines.map((line,index)=>{
+  const current=line.trim();
+  movements ||= Boolean(rowMatch(current.replace(/\s+/g,' ')));
+  if(!movements){
+   pointsColumn ||= /\bTutar\b.*\bParaPuan\b/i.test(current);
+   if(pointsColumn&&printedCarryover.test(line))return line.replace(printedCarryover,'$1');
+  }
+  footer ||= movements&&/^Hesap Ozetiniz\s*:?$/i.test(current);
+  if(footer&&bareDebt.test(current)){
+   const columns=lines[index+1]?.trim().split(/[ \t]+/)??[];
+   if(columns.length>1&&columns.every(value=>number.test(value)))return '';
+  }
+  return line;
+ });
+}
+
+function qnbDueDate(lines,cut){
+ const labelOnly=new RegExp('^'+dueLabel+'\\s*:?$','i');
+ const atCut=new RegExp('^'+cutLabel+'\\s*:?\\s*(?:'+numeric+'|'+named+')(?=\\s|$)','i');
+ const dueField=new RegExp('^'+dueLabel+'\\s*:?\\s*(?:'+numeric+'|'+named+')$','i');
+ const dueAtEnd=new RegExp('(?:^|[ \\t|])('+dueLabel+'\\s*:?\\s*(?:'+numeric+'|'+named+'))$','i');
+ const onlyDate=new RegExp('^(?:'+numeric+'|'+named+')$','i');
+ const cardOrCustomerHeader=/\b(?:(?:Musteri|Kart|Kredi Kart)\s+(?:Numarasi|Numaraniz|No(?:nuz)?|Bilgileri(?:niz)?)|Kredi Karti\s+Numarasi)\b/i;
+ const commaDue=new RegExp('\\b('+dueLabel+'\\s*:?\\s*(?:'+numeric+'|'+named+')),(?:[ \\t]+[A-Za-z]+(?:\\x06[A-Za-z]+)?)+:?[ \\t]*$','i');
+ const dueLabels=new RegExp('\\b'+dueLabel+'\\b','gi');
+ const dates=new Set(),continuations=new Set();
+ let movements=false;
+ for(const [index,line] of lines.entries()){
+  if(continuations.has(index))continue;
+  const field=line.trim();
+  movements ||= Boolean(rowMatch(field.replace(/\s+/g,' ')));
+  if(/\b(?:Bir Sonraki|Sonraki Donem)\b/i.test(field))continue;
+  let candidate;
+  if(dueField.test(field)){
+   candidate=field;
+  }else if(!movements&&labelOnly.test(field)&&onlyDate.test(lines[index+1]?.trim()??'')){
+   const paired=field+' '+lines[index+1].trim();
+   if(findDate(paired,dueLabel)>=cut){
+    candidate=paired;
+    continuations.add(index+1);
+   }
+  }else if(atCut.test(field)&&findDate(field,cutLabel)===cut){
+   candidate=field.match(dueAtEnd)?.[1];
+  }else if(!movements&&[...field.matchAll(dueLabels)].length===1){
+   const match=field.match(commaDue);
+   if(match&&cardOrCustomerHeader.test(field.slice(0,match.index)))candidate=match[1];
+  }
+  if(candidate){
+   const due=findDate(candidate,dueLabel);
+   if(due&&due>=cut)dates.add(due);
+  }
+ }
+ return {date:dates.size===1?dates.values().next().value:null,continuations};
+}
+
 function mergedQnbHeader(table,inline){
  if(!table)return inline;
  if(!inline.present)return table;
@@ -262,6 +327,7 @@ function parseStatementRows(text,privateIdentities){
  if(!cut)throw Error('Kesim tarihi okunamadı; kayıt yapılmadı.');
  const period=cut.slice(0,7),rows=[],occurrences=new Map(),lines=t.split(/\r?\n/),rawLines=text.split(/\r?\n/);
  const legacyLines=legacy.split(/\r?\n/);
+ const qnbDue=isQ?qnbDueDate(lines,cut):null;
  const qnbPoints=/^ParaPuan\s+(?:Is|[\x00-\x1f]*)lemleriniz\b/i;
  const yapiPoints=/^World\s*puan\s+(?:Detaylari|Islemleriniz|Hareketleri)\b/i;
  const boundary=isQ?qnbPoints:yapiPoints;
@@ -290,6 +356,7 @@ function parseStatementRows(text,privateIdentities){
  });
  let foreignMovement=false,implicitMovement=false;
  for(let i=0;i<movementEnd;i++){
+  if(qnbDue?.continuations.has(i))continue;
   const line=lines[i].trim().replace(/\s+/g,' ');
   const nextLine=i+1<movementEnd?lines[i+1].trim():null;
   const m=matchMovementStart(line);if(!m)continue;
@@ -338,25 +405,31 @@ function parseStatementRows(text,privateIdentities){
   let desc=displayDescription(isQ?normalizeQnbLabels(sourceDesc):sourceDesc);
   if(inst)desc=desc.replace(inst,'').replace(/\.?\s*Taksit/i,'').trim();
   desc=maskPaymentIdentifiers(desc.replace(/\b\d+\.\s*(?=İndirim)/gi,'').replace(new RegExp('\\s+'+enMoney+'\\s+al(?:is)?v\\s+ind\\b','gi'),' İndirim')).replace(/^\d{8}\s+/,'').slice(0,500)||'İşlem';
-  const n=money(token[0]),semantic=clean(desc).toUpperCase(),isPayment=/^ODEME\b|^TESEKKU?R\s+EDERIZ\b/.test(semantic),kind=isPayment?'cardPayment':n<0||token[0].startsWith('+')||/\b(?:INDIRIM|IADE|IPTAL)\b|\bAL(?:IS)?V\s+IND\b/.test(semantic)?'refund':'expense';
+  const n=money(token[0]),semantic=clean(desc).toUpperCase();
+  const legacyKind=/^ODEME\b|^TESEKKU?R\s+EDERIZ\b/.test(semantic)?'cardPayment':
+   n<0||token[0].startsWith('+')||/\b(?:INDIRIM|IADE|IPTAL)\b|\bAL(?:IS)?V\s+IND\b/.test(semantic)?'refund':'expense';
+  const damagedPayment=isQ&&qnbDamagedPayment.test(sourceDesc);
+  const kind=damagedPayment?'cardPayment':legacyKind;
+  if(damagedPayment)desc=sourceDesc.replace(qnbDamagedPayment,'Ödeme - Teşekkür Ederiz').slice(0,500);
   const key=JSON.stringify([bank,period,d,legacyDescription(oldDesc,inst),n,inst]),count=(occurrences.get(key)||0)+1;occurrences.set(key,count);
   if(privateIdentities){
    // Canonicalize separators in place and keep each identifier in its original position.
    const untagged=oldDesc.replaceAll('\0','\uFFFD');
    const privateDesc=replacePaymentIdentifiers(untagged,digits=>'\0a'+digits+'z\0');
-   if(privateDesc!==untagged)privateIdentities.set(rows.length,[bank,period,d,kind,n,inst,privateDesc.replace(/\s+/g,' ').trim()]);
+   if(privateDesc!==untagged)privateIdentities.set(rows.length,[bank,period,d,legacyKind,n,inst,privateDesc.replace(/\s+/g,' ').trim()]);
   }
-  rows.push({date:d,period,desc,sourceDesc,amount:Math.abs(n),kind,category:isPayment?'Kart ödemesi':categorize(desc),installment:inst,importKey:key+'|'+count});
+  rows.push({date:d,period,desc,sourceDesc,amount:Math.abs(n),kind,category:kind==='cardPayment'?'Kart ödemesi':categorize(desc),installment:inst,importKey:key+'|'+count});
  }
  if(!rows.length)throw Error('İşlem satırları okunamadı. Metin içeren banka PDF’i seç.');
  if(foreignMovement&&implicitMovement)throw currencyError();
  const requireTry=foreignContext||foreignMovement;
- const table=isQ?qnbSummaryTables(lines,requireTry):null;
+ const table=isQ?qnbSummaryTables(qnbHeaderLines(lines),requireTry):null;
  const summaryText=table?.text??t;
  const headerPattern=isQ?qnbSummaryNumber:pattern;
  const previous=mergedQnbHeader(table?.previous,headerAmount(summaryText,isQ?previousLabels+'|'+qnbCarryover:previousLabels,headerPattern,isQ,requireTry));
  const statement=mergedQnbHeader(table?.statement,headerAmount(summaryText,debtLabels,headerPattern,isQ,requireTry));
- const due=findDate(t,dueLabel),totals={expenses:0,payments:0,refunds:0},missing=[],reasons=[];
+ const due=isQ?qnbDue.date:findDate(t,dueLabel);
+ const totals={expenses:0,payments:0,refunds:0},missing=[],reasons=[];
  for(const r of rows){
   const field=r.kind==='expense'?'expenses':r.kind==='cardPayment'?'payments':'refunds';
   totals[field]=addCents(totals[field],r.amount);

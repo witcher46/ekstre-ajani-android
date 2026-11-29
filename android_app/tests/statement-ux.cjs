@@ -1,5 +1,6 @@
 const openRoute=require('./journey-navigation.cjs');
 const checkPdfCategories=require('./pdf-category-journey.cjs');
+const checkQnbImportReview=require('./qnb-import-review-journey.cjs');
 const {selectSummaryMonth}=openRoute;
 const {chromium} = require(process.env.PLAYWRIGHT_PATH || 'playwright');
 const assert = require('node:assert/strict');
@@ -106,6 +107,11 @@ async function run() {
       if(!localStorage.getItem('ekstre-android-v1'))localStorage.setItem('ekstre-android-v1',JSON.stringify(wallet));
     },makeWallet());
     await page.goto('https://wallet.test/');
+    if(process.argv.includes('--qnb-import-review')){
+      await checkQnbImportReview(page,makeWallet());
+      assert.deepEqual(errors,[]);
+      return;
+    }
     if(process.argv.includes('--pdf-categories')){
       await checkPdfCategories(page,makeWallet());
       assert.deepEqual(errors,[]);
@@ -505,6 +511,7 @@ async function run() {
     await page.evaluate(()=>window.handleBack());
     assert.equal(await page.evaluate(()=>document.activeElement.dataset.page),'review');
     await checkPdfCategories(page,makeWallet());
+    await checkQnbImportReview(page,makeWallet());
     assert.deepEqual(errors,[]);
     console.log('Statement and expense chart journeys passed; '+checks+' responsive checks');
   } finally {

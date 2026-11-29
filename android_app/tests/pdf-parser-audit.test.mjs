@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { parseStatement } from '../app/src/main/assets/parser.mjs';
-import { backupText, empty, importStatement, updateTransaction } from '../app/src/main/assets/core.mjs';
+import { backupText, empty, importStatement, readBackup, updateTransaction } from '../app/src/main/assets/core.mjs';
 
 const fixture = name => readFileSync(new URL('./fixtures/pdf-parser-audit/' + name, import.meta.url), 'utf8');
 const qnb = fixture('qnb.synthetic.txt');
@@ -240,4 +240,70 @@ test('a historical QNB identity with a currency label in the saved description s
   const before = backupText(state);
   assert.throws(() => importStatement(state, corrected, 'card'), /tekrar aktarımı inceleme/);
   assert.equal(backupText(state), before);
+});
+
+test('QNB can replay one demonstrably non-PAN legacy mask without trusting the mask',()=>{
+ const doc=reference=>parseStatement([
+   'QNB','Hesap Kesim Tarihi: 05/11/2026','Önceki Dönem Bakiyeniz: 0.00','Dönem Borcu: 50.00',
+   '01/11/2026 SENTETIK DIZI '+reference+' 50.00',
+ ].join('\n'));
+ const card={id:'card',name:'Sentetik kart',type:'card',opening:0};
+ const wallet={...empty(),accounts:[card]};
+ const original=doc('02 1234 2345 3456');
+ assert.match(original.rows[0].importKey,/\[kart\]/);
+ assert.doesNotMatch(original.rows[0].sourceDesc,/\[kart\]/);
+ const saved=importStatement(wallet,original,'card');
+ const old=saved.transactions[0];
+ const edited=updateTransaction(saved,{...old,category:'Giyim',note:'Sentetik seçim'});
+ assert.deepEqual(importStatement(edited,original,'card').transactions,edited.transactions);
+ assert.throws(()=>importStatement(edited,doc('02 1234 2345 3457'),'card'),/tekrar aktarımı inceleme/);
+ const missing={...edited,transactions:[{...edited.transactions[0],sourceDesc:undefined}]};
+ assert.throws(()=>importStatement(missing,original,'card'),/tekrar aktarımı inceleme/);
+ const repeated={...original,rows:[...original.rows,{...original.rows[0],importKey:original.rows[0].importKey.replace(/\|1$/,'|2')}]};
+ assert.throws(()=>importStatement(edited,repeated,'card'),/tekrar aktarımı inceleme/);
+ // A 2-4-4-4 run with a valid checksum still cannot prove the run is not a PAN.
+ const digits='0212342345345';
+ const checksum=[...digits].reverse().reduce((sum,digit,index)=>{
+  const n=Number(digit)*(index%2===0?2:1);
+  return sum+n-(n>9?9:0);
+ },0);
+ const possiblePan=doc(digits.slice(0,2)+' '+digits.slice(2,6)+' '+digits.slice(6,10)+' '+digits.slice(10)+(10-checksum%10)%10);
+ const potentialSaved=importStatement(wallet,possiblePan,'card');
+ assert.throws(()=>importStatement(potentialSaved,possiblePan,'card'),/tekrar aktarımı inceleme/);
+ const masked={...original,rows:original.rows.map(row=>({...row,sourceDesc:'SENTETIK [kart]'}))};
+ const maskedSaved=importStatement(wallet,masked,'card');
+ assert.throws(()=>importStatement(maskedSaved,masked,'card'),/tekrar aktarımı inceleme/);
+});
+
+test('a restored Deneme 7 refund is corrected in place only for the proved QNB payment signature',()=>{
+ const parsed=parseStatement([
+  'QNB','Hesap Kesim Tarihi: 05/11/2026','Dönem Borcu: 30.00','Önceki Dönem Bakiyeniz: 50.00',
+  '01/11/2026 SENTETIK 10.00','02/11/2026 \x08deme - Te\x01ekk\x00r Ederiz - -30.00',
+ ].join('\n'));
+ const old=importStatement(wallet(),{
+  ...parsed,reconciliation:{...parsed.reconciliation,status:'unverified'},rows:parsed.rows.map(row=>
+   row.kind==='cardPayment'?{...row,kind:'refund',category:'Diğer',desc:row.sourceDesc}:row),
+ },'card');
+ const edited=updateTransaction(old,{...old.transactions[0],category:'Giyim',note:'Sentetik not'});
+ const restored=readBackup(backupText(edited));
+ const oldPayment=restored.transactions.find(row=>row.kind==='refund');
+ const fixed=importStatement(restored,parsed,'card');
+ const newPayment=parsed.rows.find(row=>row.kind==='cardPayment');
+ assert.deepEqual(fixed.transactions,restored.transactions.map(row=>row===oldPayment?
+  {...row,kind:'cardPayment',desc:newPayment.desc,merchantName:newPayment.desc}:row));
+ const order=wallet=>[...wallet.transactions].sort((a,b)=>a.id.localeCompare(b.id));
+ assert.deepEqual(order(importStatement(fixed,parsed,'card')),order(fixed));
+ for(const patch of [{reviewed:true},{categoryConfirmed:true},{note:'Elle düzenlendi'},{desc:'Elle düzenlendi'},{matchStatus:'distinct'}]){
+  const changed={...restored,transactions:restored.transactions.map(row=>row===oldPayment?{...row,...patch}:row)};
+  assert.throws(()=>importStatement(changed,parsed,'card'),/tekrar aktarımı inceleme/);
+ }
+ const bank={id:'bank',name:'Sentetik banka',type:'bank',opening:3000};
+ const possibleLink={id:'synthetic-payment',account:'bank',target:'card',date:oldPayment.date,
+  period:oldPayment.period,desc:'Sentetik el ile ödeme',kind:'payment',amount:3000,category:'Kart ödemesi',note:''};
+ assert.throws(()=>importStatement({...restored,accounts:[...restored.accounts,bank],
+  transactions:[...restored.transactions,possibleLink]},parsed,'card'),/tekrar aktarımı inceleme/);
+ const second={...parsed,reconciliation:{...parsed.reconciliation,status:'unverified'}};
+ assert.throws(()=>importStatement(restored,second,'card'),/tekrar aktarımı inceleme/);
+ const arbitrary={...parsed,rows:parsed.rows.map(row=>row.kind==='expense'?{...row,kind:'cardPayment'}:row)};
+ assert.throws(()=>importStatement(restored,arbitrary,'card'),/tekrar aktarımı inceleme/);
 });
