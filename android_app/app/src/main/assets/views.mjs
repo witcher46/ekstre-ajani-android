@@ -1,6 +1,6 @@
 import * as C from './core.mjs';
 import * as W from './wallet.mjs';
-import {advancedReports,reportRows} from './reports.mjs';
+import {advancedReports,reportRows,statementCycle} from './reports.mjs';
 import {escapeHtml as esc,options,select} from './ui/form-controls.mjs';
 import {renderBalanceAccount} from './ui/balance-review.mjs';
 import {renderBackLink,uiIcon} from './ui/navigation.mjs';
@@ -321,11 +321,13 @@ function monthlyChart(ctx,months,selectedMonth,{category}={}) {
         const value=values[index];
         const selected=month===selectedMonth;
         const shortMonth=reportMonthShort.format(new Date(month+'-01T12:00:00Z'));
-        return `<li data-trend-month="${month}"${selected?' aria-current="date"':''}>
+        return `<li data-trend-month="${month}">
+          <button type="button" class="report-month-button" data-action="selectReportMonth" data-select-report-month="${month}"${selected?' aria-current="date"':''}>
           <span class="report-column-positive" aria-hidden="true">${value>0?column(value):''}</span>
           ${hasNegative?`<span class="report-column-negative" aria-hidden="true">${value<0?column(-value,true):''}</span>`:''}
           <time datetime="${month}"><span class="sr-only">${ctx.esc(reportMonthLabel(month))}</span><span aria-hidden="true">${ctx.esc(shortMonth)}</span></time>
           <span class="report-column-value">${value===null?'<span class="sr-only">Kayıt yok</span><span aria-hidden="true">—</span>':C.formatMoney(value)}</span>
+          </button>
         </li>`;
       }).join('')}</ul>
     </div>
@@ -401,6 +403,27 @@ export function reportCategoryView(ctx,category) {
   </div>`);
 }
 
+function reportStatementCycle(ctx,account) {
+  const heading='<h2 id="report-cycle-title">Ekstre döngüsü</h2>';
+  const wrap=content=>`<section class="panel" aria-labelledby="report-cycle-title">${heading}${content}</section>`;
+  if(account?.type!=='card')return wrap('<p class="notice">Ekstre döngüsünü görmek için Rapor hesabından bir kredi kartı seç.</p>');
+  const cycle=statementCycle(ctx.state,ctx.period,account.id);
+  if(!cycle)return wrap(noRows('Seçili ayda bu kart için tek bir kayıtlı ekstre kesimi bulunamadı.'));
+  const {statement,previousCut,rows,unresolved}=cycle;
+  const dates=`<dl class="card-details">${previousCut?detail(ctx,'Önceki kayıtlı kesim',previousCut):''}${detail(ctx,'Bu ekstrenin kesimi',statement.cut)}</dl>
+    ${previousCut?'':'<p class="notice">Döngü başlangıcı bilinmiyor.</p>'}`;
+  if(statement.reconciliationStatus==='mismatch')return wrap(dates+'<p class="warning">Bu ekstre tutarları çelişiyor. Döngü toplamı gösterilemiyor.</p>');
+  return wrap(`${dates}
+    <p class="notice">Yalnız bu belgeye bağlı harcama ve iadeler gösterilir. Kart ödemeleri gider toplamına girmez.</p>
+    ${statement.reconciliationStatus==='verified'?'':'<p class="notice">Belgenin toplamları doğrulanmamış. Burada yalnız kayıtlı ve eşleşen satırlar gösterilir.</p>'}
+    ${statementDateWarning(statement,rows)}
+    ${unresolved?'<p class="notice">Eşleşmesi kesinleşmemiş hareketler döngü toplamına alınmadı.</p>':''}
+    ${rows.length?reportSpendingValues(ctx,cycle)+
+      `<details id="report-cycle-movements"${ctx.cycleMovementsOpen?' open':''}><summary>Belgeye bağlı hareketler · ${ctx.esc(rows.length)}</summary>
+       <div id="report-cycle-list">${reportTransactionList(ctx,rows,'report-cycle-list')}</div></details>`
+      :noRows('Bu ekstreye bağlı sayılabilir harcama veya iade yok.')}`);
+}
+
 export function reportsView(ctx) {
   const {state,esc,reportFilters} = ctx;
   const {selectedAccount,accountId,report,trend}=reportContext(ctx);
@@ -408,6 +431,8 @@ export function reportsView(ctx) {
   return shell(`<div class="advanced-reports"><h1>Raporlar</h1>
     ${reportControls(ctx,accountId)}
     ${reportHero(ctx,current.month,reportHasActivity(current)?current.netExpense:null,'Takvim ayı',monthlyChart(ctx,trend.months,current.month))}
+    <p class="notice">Takvim görünümünde taksitsiz harcamalar ve iadeler işlem tarihinin ayında, PDF taksitleri ekstre döneminde görünür.</p>
+    ${reportStatementCycle(ctx,selectedAccount)}
     ${reportCategories(ctx,current)}
     <section class="panel"><h2>${reportFilters.months} aylık toplam</h2>
       <p class="notice">${esc(reportMonthLabel(report.months[0].month))} – ${esc(reportMonthLabel(current.month))}</p>

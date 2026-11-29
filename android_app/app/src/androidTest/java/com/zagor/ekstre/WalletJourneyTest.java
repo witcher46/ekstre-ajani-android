@@ -184,6 +184,41 @@ public class WalletJourneyTest {
    waitJs(a,"!document.querySelector('dialog[open]') && document.activeElement.id==='quick-add'");
   }
  }
+ private void tapWebPoint(ActivityScenario<MainActivity> a,JSONObject point)throws Exception{
+  AtomicInteger x=new AtomicInteger(),y=new AtomicInteger();
+  a.onActivity(activity->{
+   WebView w=web(activity);int[] offset=new int[2];w.getLocationOnScreen(offset);
+   double scale=w.getWidth()/point.optDouble("viewport",1);
+   x.set(offset[0]+(int)Math.round(point.optDouble("x")*scale));
+   y.set(offset[1]+(int)Math.round(point.optDouble("y")*scale));
+  });
+  assertTrue("Native touch reaches the WebView",device.click(x.get(),y.get()));
+ }
+
+ @Test public void safeBackdropAndChartMonthAcceptNativeTouch()throws Exception{
+  try(ActivityScenario<MainActivity> a=ActivityScenario.launch(MainActivity.class)){
+   waitJs(a,"!!document.querySelector('nav [data-page=home][aria-current=page]')");
+   click(a,"#more");
+   waitJs(a,"!!document.querySelector('#modal.navigation-sheet[open]')");
+   drawn(a);
+   JSONObject backdrop=new JSONObject(js(a,"(()=>{const r=document.querySelector('nav [data-page=reports]').getBoundingClientRect(),m=document.querySelector('#modal').getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2,viewport:innerWidth,bottom:m.bottom};})()"));
+   assertTrue("The native tap is below the panel, over the inert navigation",backdrop.getDouble("y")>=backdrop.getDouble("bottom"));
+   tapWebPoint(a,backdrop);
+   waitJs(a,"!document.querySelector('#modal[open]') && document.activeElement.id==='more' && !!document.querySelector('nav [data-page=home][aria-current=page]')");
+
+   openRoute(a,"reports");
+   waitJs(a,"document.querySelectorAll('.report-month-button').length>=2");
+   js(a,"document.querySelectorAll('.report-month-button').item(document.querySelectorAll('.report-month-button').length-2).scrollIntoView({block:'center',inline:'center'})");
+   drawn(a);
+   JSONObject month=new JSONObject(js(a,"(()=>{const buttons=document.querySelectorAll('.report-month-button'),b=buttons[buttons.length-2],r=b.querySelector('time').getBoundingClientRect(),x=r.left+r.width/2,y=r.top+r.height/2;return {x,y,viewport:innerWidth,month:b.dataset.selectReportMonth,visible:b.contains(document.elementFromPoint(x,y))};})()"));
+   assertTrue("The month label is visible inside the WebView",month.getBoolean("visible"));
+   tapWebPoint(a,month);
+   String expected=JSONObject.quote(month.getString("month"));
+   waitJs(a,"document.getElementById('period').value==="+expected+
+    " && document.querySelector('.report-month-button[aria-current=date]').dataset.selectReportMonth==="+expected);
+  }
+ }
+
  @Test public void categorySuggestionAt320DpAndLargeText()throws Exception{
   Context context=InstrumentationRegistry.getInstrumentation().getTargetContext();
   String version=context.getPackageManager().getPackageInfo(context.getPackageName(),0).versionName;

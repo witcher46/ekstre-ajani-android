@@ -60,6 +60,40 @@ export function advancedReports(state, endMonth, {months = 6, accountId = ''} = 
   return {months: rows, totals, current, previous, changes: current.changes, categories};
 }
 
+export function statementCycle(state,period,accountId) {
+  if(!state.accounts.some(account=>account.id===accountId&&account.type==='card'))return null;
+  const statements=state.statements.filter(statement=>statement.account===accountId);
+  const current=statements.filter(statement=>statement.period===period&&statement.cut.slice(0,7)===period);
+  if(current.length!==1)return null;
+  const [statement]=current;
+  const previous=statements.filter(row=>row.cut<statement.cut&&row.reconciliationStatus!=='mismatch')
+    .sort((a,b)=>b.cut.localeCompare(a.cut))[0];
+  const previousCut=previous&&C.nextMonth(previous.cut).slice(0,7)===period?previous.cut:null;
+  const rows=[];
+  let spent=0,refunds=0,unresolved=0;
+  if(statement.reconciliationStatus!=='mismatch'){
+    const byId=new Map(state.transactions.map(row=>[row.id,row]));
+    const seen=new Set();
+    for(const source of state.transactions){
+      if(source.statement!==statement.id||source.account!==accountId||C.sourceOf(source)!=='pdf'||
+         !['expense','refund'].includes(source.kind))continue;
+      const row=source.linkedTo?byId.get(source.linkedTo):source;
+      if(source.matchStatus==='pending'||!row||!C.effective(row)||row.account!==accountId||
+         row.kind!==source.kind||row.amount!==source.amount){
+        unresolved++;
+        continue;
+      }
+      if(seen.has(row.id))continue;
+      seen.add(row.id);
+      // Preserve the bank's source date and installment in this read-only projection.
+      rows.push(row===source?row:{...row,date:source.date,installment:source.installment});
+      if(source.kind==='expense')spent=C.addCents(spent,source.amount);
+      else refunds=C.addCents(refunds,source.amount);
+    }
+  }
+  return {statement,previousCut,rows,spent,refunds,net:C.addCents(spent,-refunds),unresolved};
+}
+
 export function reportRows(state, periods, {accountId = '', category} = {}) {
   const months = new Set(periods);
   const calendarRows = [...months].flatMap(period => C.rowsForPeriod(state, period));

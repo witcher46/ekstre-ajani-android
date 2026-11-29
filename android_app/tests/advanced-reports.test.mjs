@@ -3,7 +3,7 @@ import {readFileSync} from 'node:fs';
 import {test} from 'node:test';
 import * as C from '../app/src/main/assets/core.mjs';
 import {parseStatement} from '../app/src/main/assets/parser.mjs';
-import {advancedReports, reportRows} from '../app/src/main/assets/reports.mjs';
+import {advancedReports,reportRows,statementCycle} from '../app/src/main/assets/reports.mjs';
 import {addIncomePlan} from '../app/src/main/assets/wallet.mjs';
 import {reportCategoryView, reportsView} from '../app/src/main/assets/views.mjs';
 import {escapeHtml} from '../app/src/main/assets/ui/form-controls.mjs';
@@ -483,3 +483,68 @@ for (const [surface, render] of [
     assert.match(columns[monthAt(-3)], /Kayıt yok/);
   });
 }
+
+test('a 5th-day statement keeps ordinary expenses and refunds in their own calendar months',()=>{
+  const doc=parseStatement([
+    'QNB','Hesap Kesim Tarihi: 05/11/2026','Önceki Dönem Borcu: 0.00','Dönem Borcu: 560.00',
+    '01/10/2026 SENTETIK TAKSIT 30.00 2/3','31/10/2026 SENTETIK MARKET 260.00',
+    '01/11/2026 SENTETIK KAFE 180.00','04/11/2026 SENTETIK IADE -20.00',
+    '05/11/2026 SENTETIK MARKET 120.00','05/11/2026 ODEME TESEKKUR -10.00',
+  ].join('\n'));
+  const wallet=C.importStatement(base(),doc,'card');
+  const figures=advancedReports(wallet,'2026-11',{months:2,accountId:'card'}).months;
+  assert.deepEqual(figures.map(({month,spent,refunds,netExpense,cardPayments})=>[month,spent,refunds,netExpense,cardPayments]),[
+    ['2026-10',26000,0,26000,0],['2026-11',33000,2000,31000,1000],
+  ]);
+  assert.deepEqual(reportRows(wallet,['2026-10'],{accountId:'card'}).map(row=>row.date),['2026-10-31']);
+  assert.deepEqual(reportRows(wallet,['2026-11'],{accountId:'card',category:'Market / Gıda'}).map(row=>row.date),['2026-11-05']);
+  assert.equal(C.rowsForPeriod(wallet,'2026-10','statement').length,0);
+  assert.equal(C.rowsForPeriod(wallet,'2026-11','statement').length,6);
+  assert.equal(wallet.transactions.find(row=>row.installment).date,'2026-10-01');
+});
+
+test('a report statement cycle uses verified links and actual card-specific cuts, independently of the calendar',()=>{
+  const importPdf=(s,account,cut,lines)=>C.importStatement(s,parseStatement([
+    'QNB','Hesap Kesim Tarihi: '+cut,...lines,
+  ].join('\n')),account);
+  let state=base();
+  state.accounts.push({id:'second',name:'Sentetik ikinci kart',type:'card',opening:0});
+  state=C.addTransaction(state,movement('linked','card','expense','2026-11-01',20000,'Giyim'));
+  state=C.addTransaction(state,movement('unresolved','card','expense','2026-11-03',3500,'Giyim'));
+  state=importPdf(state,'card','07/10/2026',['06/10/2026 SENTETIK ONCEKI 10.00']);
+  state=importPdf(state,'card','05/11/2026',[
+    '15/10/2026 SENTETIK TAKSIT 50.00 2/3','31/10/2026 SENTETIK MAGAZA 100.00',
+    '01/11/2026 SENTETIK KAFE 200.00','02/11/2026 SENTETIK IADE -40.00',
+    '03/11/2026 SENTETIK BELIRSIZ 35.00','05/11/2026 ODEME TESEKKUR -20.00',
+    '05/11/2026 SENTETIK MARKET 30.00',
+  ]);
+  const alias=state.transactions.find(row=>row.matchCandidates?.includes('linked'));
+  assert.ok(alias);
+  state=C.resolveCandidate(state,alias.id,'link','linked');
+  state=importPdf(state,'card','09/12/2026',['06/11/2026 SENTETIK SONRA 300.00']);
+  state=importPdf(state,'second','12/11/2026',['06/11/2026 SENTETIK BASKA 20.00']);
+  const before=C.backupText(state);
+  const cycle=statementCycle(state,'2026-11','card');
+  assert.equal(cycle.previousCut,'2026-10-07');
+  assert.equal(cycle.statement.cut,'2026-11-05');
+  assert.equal(cycle.unresolved,1);
+  assert.deepEqual(cycle.rows.map(({date,kind,amount,installment})=>[date,kind,amount,installment||'']),[
+    ['2026-10-15','expense',5000,'2/3'],['2026-10-31','expense',10000,''],
+    ['2026-11-01','expense',20000,''],['2026-11-02','refund',4000,''],
+    ['2026-11-05','expense',3000,''],
+  ]);
+  assert.equal(cycle.rows.filter(row=>row.id==='linked').length,1);
+  assert.deepEqual([cycle.spent,cycle.refunds,cycle.net],[38000,4000,34000]);
+  const other=statementCycle(state,'2026-11','second');
+  assert.equal(other.previousCut,null);
+  assert.deepEqual([other.statement.cut,other.net],['2026-11-12',2000]);
+  assert.equal(statementCycle(state,'2026-09','card'),null);
+  assert.equal(statementCycle(state,'2026-11','bank'),null);
+  assert.equal(statementCycle(state,'2026-10','card').previousCut,null);
+  const disputed={...state,statements:state.statements.map(statement=>statement===cycle.statement?
+    {...statement,reconciliationStatus:'mismatch'}:statement)};
+  assert.deepEqual(statementCycle(disputed,'2026-11','card').rows,[]);
+  const november=advancedReports(state,'2026-11',{months:1,accountId:'card'}).current;
+  assert.deepEqual([november.spent,november.refunds,november.cardPayments],[61500,4000,2000]);
+  assert.equal(C.backupText(state),before);
+});

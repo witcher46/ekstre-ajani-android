@@ -650,7 +650,7 @@ async function reportsSliceJourney(browser) {
     await trend.locator('[data-trend-month="2026-09"]').getByText('₺0,00',{exact:true}).waitFor();
     await month().fill('2026-09');
     assert.deepEqual(await trendMonths(),six,'changing the active month leaves the trend window in place');
-    assert.equal(await trend.locator('[aria-current=date]').getAttribute('data-trend-month'),'2026-09');
+    assert.equal(await trend.locator('[aria-current=date]').getAttribute('data-select-report-month'),'2026-09');
     await month().fill('2026-10');
     await capture('02-raporlar-390.png');
     await capture('06-kategori-dagilimi.png',distribution);
@@ -699,7 +699,13 @@ async function reportsSliceJourney(browser) {
       const controls=[...document.querySelectorAll('.advanced-reports :is(button,select,input),#nav button')];
       const invalid=controls.flatMap(el=>{
         const {left,right,width,height}=el.getBoundingClientRect();
-        return left>=-1&&right<=edge+1&&width>=48&&height>=48?[]:
+        const chart=el.closest('.report-chart-scroll');
+        const clip=chart?.getBoundingClientRect();
+        const within=chart
+          ? clip.left>=-1&&clip.right<=edge+1&&left>=clip.left-chart.scrollLeft-1&&
+            right<=clip.left-chart.scrollLeft+chart.scrollWidth+1
+          : left>=-1&&right<=edge+1;
+        return within&&width>=48&&height>=48?[]:
           [{control:el.id||el.dataset.action||el.dataset.page||el.dataset.edit,left,right,width,height}];
       });
       return {edge,scrollWidth:document.documentElement.scrollWidth,invalid};

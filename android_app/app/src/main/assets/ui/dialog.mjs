@@ -1,6 +1,6 @@
 // The dialog owns its form lifecycle. Callers supply form markup and save
 // callbacks, and resolve focus targets in their own (possibly rerendered) view.
-export function createDialog(dialog, {captureOpener, restoreFocus}) {
+export function createDialog(dialog, {captureOpener, restoreFocus, guardBackdropClick}) {
   const form = dialog.querySelector('form');
   const title = dialog.querySelector('#dialog-title');
   const fields = dialog.querySelector('#fields');
@@ -11,12 +11,18 @@ export function createDialog(dialog, {captureOpener, restoreFocus}) {
   let save;
   let afterSave;
   let saving = false;
+  let backdrop;
+  let press;
+  let dirty;
 
-  function open(heading, html, onSubmit, label = 'Kaydet', target = captureOpener(), {variant = '', dismissLabel, manualEntry = false, afterSave: onSave} = {}) {
+  function open(heading, html, onSubmit, label = 'Kaydet', target = captureOpener(), {variant = '', dismissLabel, manualEntry = false, afterSave: onSave, backdrop: dismissBackdrop = false} = {}) {
     const replacing = dialog.open;
     if (!replacing) opener = target;
     save = onSubmit;
     afterSave = onSave;
+    backdrop = dismissBackdrop;
+    press = null;
+    dirty = false;
     title.textContent = heading;
     fields.innerHTML = html;
     fields.classList.toggle('manual-form-entry',manualEntry);
@@ -34,13 +40,14 @@ export function createDialog(dialog, {captureOpener, restoreFocus}) {
   function openSheet(heading, html) {
     dialog.classList.add('navigation-sheet');
     dialog.ownerDocument.documentElement.classList.add('navigation-sheet-open');
-    open(heading, html, null);
+    open(heading, html, null, undefined, undefined, {backdrop:'menu'});
   }
 
   function close() {
     if (!dialog.open) return false;
     const target = opener;
-    opener = save = afterSave = null;
+    opener = save = afterSave = press = null;
+    backdrop = false;
     fields.classList.remove('manual-form-entry');
     dialog.classList.remove('navigation-sheet');
     dialog.ownerDocument.documentElement.classList.remove('navigation-sheet-open');
@@ -53,6 +60,44 @@ export function createDialog(dialog, {captureOpener, restoreFocus}) {
     error.textContent = message;
     error.focus();
   }
+
+  const canDismissBackdrop = () => dialog.open && (backdrop === 'menu' || (backdrop === 'pristine' && !dirty));
+  function isBackdrop({target, clientX, clientY}) {
+    if (target !== dialog) return false;
+    const rect = dialog.getBoundingClientRect();
+    return clientX < rect.left || clientX >= rect.right || clientY < rect.top || clientY >= rect.bottom;
+  }
+  function samePress(event) {
+    return press && event.pointerId === press.id &&
+      Math.hypot(event.clientX - press.x, event.clientY - press.y) <= 8;
+  }
+  dialog.addEventListener('pointerdown', event => {
+    press = canDismissBackdrop() && event.isPrimary && event.button === 0 && isBackdrop(event)
+      ? {id:event.pointerId, x:event.clientX, y:event.clientY, released:false} : null;
+  });
+  dialog.addEventListener('pointermove', event => {
+    if (press?.id === event.pointerId && (!samePress(event) || !isBackdrop(event))) press = null;
+  });
+  dialog.addEventListener('pointerup', event => {
+    if (samePress(event) && isBackdrop(event)) press.released = true;
+    else press = null;
+  });
+  dialog.addEventListener('pointercancel', () => { press = null; });
+  dialog.addEventListener('click', event => {
+    const tapped = press?.released;
+    press = null;
+    if (!tapped || !event.detail || !canDismissBackdrop() || !isBackdrop(event)) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    guardBackdropClick(event);
+    close();
+  });
+  const markDirty = () => { if (backdrop === 'pristine') dirty = true; };
+  form.addEventListener('input', markDirty, true);
+  form.addEventListener('change', markDirty, true);
+  form.addEventListener('click', event => {
+    if (event.target.closest('button:not(#close):not(#submit)')) markDirty();
+  }, true);
 
   dialog.addEventListener('cancel', event => {
     event.preventDefault();
